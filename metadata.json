@@ -1,0 +1,6 @@
+{
+  "name": "NationPath",
+  "description": "NationPath — Independent digital journalism, live newsroom, Indian election intelligence, Vedic astrology (D1-D60 + 15 reports), visual news stories, and ad-free NationPath Kids lab for www.nationpathindia.com.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

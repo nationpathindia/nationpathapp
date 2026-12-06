@@ -1,0 +1,394 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+====================================================
+ GLOBAL FOUNDATION
+ NationPath Platform Core
+====================================================
+*/
+
+:root {
+  --font-heading: "Playfair Display", Georgia, serif;
+  --font-body: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --text-primary: #111111;
+  --text-secondary: #666666;
+  --surface: #ffffff;
+  --border: #e5e7eb;
+  --container-width: 1280px;
+
+  /* =========================================================
+     NATIONPATH ASTRO — WARM SACRED PARCHMENT & VEDIC GOLD
+     ========================================================= */
+  --cosmic-bg: #FFF9E8;
+  --cosmic-bg-soft: #FFFDF7;
+  --cosmic-bg-deep: #F6ECCE;
+  --cosmic-bg-mid: #FDF3D7;
+  --cosmic-bg-glow: #FEF7E4;
+
+  --cosmic-card: rgba(255, 255, 255, 0.82);
+  --cosmic-card-soft: #FFFDF7;
+  --cosmic-card-elevated: #FFFFFF;
+  --cosmic-surface: #FFF8E6;
+  --cosmic-surface-glass: rgba(255, 255, 255, 0.78);
+  --cosmic-surface-glass-strong: rgba(255, 255, 255, 0.92);
+
+  --cosmic-navy: #3B2600;
+  --cosmic-blue: #8B5E00;
+  --cosmic-violet: #A16207;
+  --cosmic-purple: #92400E;
+  --cosmic-magenta: #B45309;
+  --cosmic-indigo: #78350F;
+
+  --cosmic-gradient: linear-gradient(135deg, #FFFDF7 0%, #FFF5D6 55%, #FBEFC6 100%);
+  --cosmic-gradient-accent: linear-gradient(135deg, #B8860B 0%, #D4AF37 55%, #E6C65B 100%);
+  --cosmic-gradient-soft: linear-gradient(135deg, rgba(212, 175, 55, 0.16), rgba(180, 83, 9, 0.06));
+
+  --cosmic-nebula-purple: rgba(212, 175, 55, 0.14);
+  --cosmic-nebula-violet: rgba(230, 198, 91, 0.12);
+  --cosmic-nebula-magenta: rgba(184, 134, 11, 0.08);
+  --cosmic-nebula-indigo: rgba(212, 175, 55, 0.08);
+  --cosmic-nebula-gold: rgba(212, 175, 55, 0.14);
+
+  --cosmic-gold: #D4AF37;
+  --cosmic-gold-light: #E6C65B;
+  --cosmic-gold-glow: #9A6E08;
+  --cosmic-gold-soft: rgba(212, 175, 55, 0.14);
+
+  --cosmic-text: #3B2600;
+  --cosmic-text-soft: #5C3D0E;
+  --cosmic-text-muted: #7C5C2B;
+  --cosmic-text-subtle: #9A7B4F;
+  --cosmic-text-dim: rgba(59, 38, 0, 0.56);
+
+  --cosmic-border: rgba(212, 175, 55, 0.25);
+  --cosmic-border-strong: rgba(212, 175, 55, 0.4);
+  --cosmic-border-purple: rgba(184, 134, 11, 0.35);
+  --cosmic-border-gold: rgba(212, 175, 55, 0.45);
+  --cosmic-border-glow: rgba(212, 175, 55, 0.3);
+
+  --cosmic-success: #15803D;
+  --cosmic-warning: #B45309;
+  --cosmic-danger: #B91C1C;
+  --cosmic-info: #8B5E00;
+
+  --cosmic-shadow: 0 20px 50px rgba(59, 38, 0, 0.08);
+  --cosmic-shadow-soft: 0 10px 30px rgba(59, 38, 0, 0.06);
+  --cosmic-shadow-gold: 0 14px 36px rgba(212, 175, 55, 0.16);
+
+  --cosmic-drift-primary: 18s;
+  --cosmic-drift-secondary: 26s;
+  --cosmic-drift-stars: 16s;
+  --cosmic-pulse: 8s;
+}
+
+html {
+  scroll-behavior: smooth;
+  overflow-x: clip;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  overflow-x: clip;
+  font-family: var(--font-body);
+  background: #faf7f1;
+  color: #111111;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.heading-font {
+  font-family: var(--font-heading);
+}
+
+.body-font {
+  font-family: var(--font-body);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.news-container {
+  width: 100%;
+  max-width: 1400px;
+  margin-inline: auto;
+  padding-inline: clamp(1rem, 2.5vw, 2rem);
+  box-sizing: border-box;
+}
+
+.news-headline {
+  font-family: var(--font-heading);
+  font-weight: 600;
+  letter-spacing: -0.012em;
+  line-height: 1.18;
+  color: #111111;
+  text-wrap: balance;
+}
+
+.news-display {
+  font-family: var(--font-heading);
+  font-size: clamp(1.95rem, 3.2vw, 3.1rem);
+  font-weight: 700;
+  line-height: 1.09;
+  letter-spacing: -0.018em;
+  color: #111111;
+  text-wrap: balance;
+}
+
+.news-section-title {
+  font-family: var(--font-heading);
+  font-size: clamp(1.35rem, 2vw, 1.8rem);
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
+  color: #111111;
+}
+
+.news-body {
+  font-family: var(--font-body);
+  font-size: 1rem;
+  font-weight: 400;
+  line-height: 1.72;
+  color: #5f6368;
+}
+
+.news-card {
+  background: #ffffff;
+  border: 1px solid #e7dfd2;
+  border-radius: 12px;
+  overflow: hidden;
+  transition:
+    transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.22s ease;
+}
+
+.news-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(22, 60, 128, 0.25);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.1);
+}
+
+/*
+====================================================
+ NationPath India News Theme — Design System v7
+====================================================
+*/
+
+.news-theme {
+  --news-navy: #163c80;
+  --news-navy-soft: #234e9a;
+  --news-breaking: #0b1220;
+  --news-footer: #080f1c;
+  --news-breaking-badge: #e11d48;
+  --news-breaking-dot: #e11d48;
+  --news-breaking-text: rgba(255, 255, 255, 0.85);
+
+  --news-cream: #faf7f1;
+  --news-orange: #ea661b;
+  --news-editorial-gold: #8b6a25;
+  --news-editorial-gold-soft: #b8862d;
+
+  --news-text: #111111;
+  --news-white: #ffffff;
+  --news-muted: #5f6368;
+  --news-light-text: #8b8f97;
+
+  --news-bg: #f7f5ef;
+  --news-surface: #ffffff;
+  --news-soft: #f3f1ea;
+
+  --news-border: #e7dfd2;
+  --news-border-light: rgba(17, 17, 17, 0.08);
+  --news-dark-border: rgba(255, 255, 255, 0.12);
+
+  --news-shadow-sm: 0 4px 14px rgba(0, 0, 0, 0.06);
+  --news-shadow: 0 12px 35px rgba(0, 0, 0, 0.1);
+  --news-shadow-hover: 0 18px 40px rgba(0, 0, 0, 0.12);
+
+  --news-heading-font: var(--font-heading);
+  --news-body-font: var(--font-body);
+  --news-container: 1400px;
+
+  background: linear-gradient(180deg, #faf7f1 0%, #f7f5ef 100%);
+  color: var(--news-text);
+}
+
+.news-theme .news-container {
+  width: 100%;
+  max-width: var(--news-container);
+  margin-inline: auto;
+  padding-inline: clamp(1rem, 2.5vw, 2rem);
+}
+
+.news-theme .news-headline {
+  font-family: var(--news-heading-font);
+  color: var(--news-text);
+}
+
+.news-theme .news-display {
+  font-family: var(--news-heading-font);
+  color: var(--news-text);
+}
+
+.news-theme .news-section-title {
+  font-family: var(--news-heading-font);
+  color: var(--news-text);
+}
+
+.news-theme .news-body {
+  font-family: var(--news-body-font);
+  color: var(--news-muted);
+}
+
+.news-theme .news-card {
+  background: var(--news-surface);
+  border: 1px solid var(--news-border);
+}
+
+.news-theme .news-card:hover {
+  box-shadow: var(--news-shadow-hover);
+}
+
+.news-img-zoom,
+.news-theme .news-img-zoom {
+  transition: transform 0.38s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.group:hover .news-img-zoom,
+.news-theme .group:hover .news-img-zoom {
+  transform: scale(1.03);
+}
+
+.category-line,
+.news-theme .category-line {
+  width: 28px;
+  height: 2px;
+  background: #b8862d;
+}
+
+/*
+====================================================
+ ASTRO THEME & LIVING COSMIC ATMOSPHERE
+====================================================
+*/
+
+.astro-theme {
+  background-color: var(--cosmic-bg);
+  color: var(--cosmic-text);
+  position: relative;
+  overflow-x: hidden;
+}
+
+@keyframes nationpathCosmicDrift {
+  0% { transform: translate3d(-3%, -2%, 0) scale(1); }
+  50% { transform: translate3d(3%, 2%, 0) scale(1.08); }
+  100% { transform: translate3d(-3%, -2%, 0) scale(1); }
+}
+
+@keyframes nationpathCosmicDriftReverse {
+  0% { transform: translate3d(3%, 2%, 0) scale(1.05); }
+  50% { transform: translate3d(-3%, -2%, 0) scale(1); }
+  100% { transform: translate3d(3%, 2%, 0) scale(1.05); }
+}
+
+@keyframes nationpathCosmicStars {
+  0% { transform: translate3d(0, 0, 0); opacity: 0.12; }
+  50% { transform: translate3d(0, -18px, 0); opacity: 0.2; }
+  100% { transform: translate3d(0, 0, 0); opacity: 0.12; }
+}
+
+@keyframes tickerMove {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+
+.ticker {
+  display: flex;
+  width: max-content;
+  animation: tickerMove 38s linear infinite;
+}
+
+.ticker:hover {
+  animation-play-state: paused;
+}
+
+.cosmic-nebula-primary {
+  animation: nationpathCosmicDrift var(--cosmic-drift-primary) ease-in-out infinite;
+}
+
+.cosmic-nebula-secondary {
+  animation: nationpathCosmicDriftReverse var(--cosmic-drift-secondary) ease-in-out infinite;
+}
+
+.cosmic-stars {
+  animation: nationpathCosmicStars var(--cosmic-drift-stars) ease-in-out infinite;
+}
+
+/*
+====================================================
+ KIDS LEARNING THEME TOKENS
+====================================================
+*/
+.kids-theme {
+  --kids-primary: #2563eb;
+  --kids-secondary: #f59e0b;
+  --kids-sky: #38bdf8;
+  --kids-yellow: #fbbf24;
+  --kids-purple: #a855f7;
+  --kids-pink: #ec4899;
+  --kids-green: #22c55e;
+  --kids-heading: #172554;
+  --kids-text: #334155;
+  --kids-muted: #64748b;
+}
+
+/*
+====================================================
+ NATIONPATH ADMIN INTELLIGENCE CENTER THEME
+====================================================
+*/
+:root {
+  --admin-bg: #f8fafc;
+  --admin-surface: #ffffff;
+  --admin-border: #e2e8f0;
+  --admin-text: #0f172a;
+  --admin-text-secondary: #475569;
+  --admin-text-muted: #64748b;
+  --admin-primary: #163c80;
+  --admin-primary-dark: #0f295c;
+  --admin-primary-soft: rgba(22, 60, 128, 0.08);
+  --admin-success: #16a34a;
+  --admin-warning: #d97706;
+  --admin-danger: #dc2626;
+  --admin-shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.05);
+}
+
+.admin-card {
+  background: var(--admin-surface);
+  border: 1px solid var(--admin-border);
+  border-radius: 14px;
+  box-shadow: var(--admin-shadow-sm);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cosmic-nebula-primary,
+  .cosmic-nebula-secondary,
+  .cosmic-stars,
+  .ticker {
+    animation: none;
+  }
+}

@@ -1,0 +1,17 @@
+name = "nationpath-india"
+main = "src/worker.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+[vars]
+NODE_ENV = "production"
+APP_URL = "https://nationpathindia.com"
+ADSENSE_PUBLISHER_ID = "ca-pub-3337012180933768"
+
+[triggers]
+crons = ["*/15 * * * *", "35 18 * * *"]
