@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type {
   AdCampaignRecord,
@@ -657,6 +658,62 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
       }
     }
     return json({ article });
+  }
+
+  if (path === "/api/auth/claim-admin" && request.method === "POST") {
+    const body = await readJsonBody<{ name?: string; email?: string; mobile?: string; password?: string }>(request) || {};
+    const email = String(body.email || "").toLowerCase().trim();
+    const password = String(body.password || "");
+    const name = String(body.name || "").trim();
+    const mobile = String(body.mobile || "").trim();
+    if (!email || !password) {
+      return json({ error: "Email and password required." }, 400, 0);
+    }
+    if (password.length < 8) {
+      return json({ error: "Password must be at least 8 characters." }, 400, 0);
+    }
+    const supabase = createEdgeSupabase(env);
+    if (!supabase) {
+      return json({ error: "Auth service unavailable." }, 503, 0);
+    }
+    const { data: existing } = await supabase
+      .from("users")
+      .select("*")
+      .eq("email", email)
+      .maybeSingle();
+    const row = existing as Record<string, unknown> | null;
+    if (row) {
+      const alreadyClaimed = Boolean(row.admin_claimed);
+      const role = String(row.role || "user");
+      if (alreadyClaimed && role !== "superadmin") {
+        return json({ error: "Admin already claimed." }, 403, 0);
+      }
+    }
+    const { error: upsertErr } = await supabase
+      .from("users")
+      .upsert({
+        email,
+        name: name || email.split("@")[0],
+        mobile: mobile || null,
+        role: "admin",
+        admin_claimed: true,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: "email" });
+    if (upsertErr) {
+      return json({ error: upsertErr.message }, 500, 0);
+    }
+    const user = {
+      id: `admin-${email}`,
+      email,
+      name: name || email.split("@")[0],
+      mobile: mobile || undefined,
+      role: "admin",
+      isPro: true,
+      provider: "credentials",
+      adminClaimed: true,
+    };
+    const token = `claim-${crypto.randomUUID()}`;
+    return json({ user, token }, 200, 0);
   }
 
   // ----------------------------------------------------------------------------
@@ -1651,6 +1708,60 @@ async function runEdgeCronTasks(env: CloudflareEnv): Promise<void> {
   } catch {
     // non-fatal background cron error
   }
+}
+
+export function hashPasswordWorker(password: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const hash = crypto.createHmac("sha256", salt).update(password).digest("hex");
+  return `${salt}:${hash}`;
+}
+
+export function verifyPasswordWorker(password: string, storedHash: string): boolean {
+  if (!storedHash || typeof storedHash !== "string") return false;
+  if (storedHash.startsWith("$2b$")) return false;
+  const parts = storedHash.split(":");
+  if (parts.length !== 2) return false;
+  const [salt, hash] = parts;
+  const expected = crypto.createHmac("sha256", salt).update(password).digest("hex");
+  return hash === expected;
+}
+
+export function signWorkerToken(userId: string, secret: string): string {
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const nowMs = Date.now();
+  const payload = Buffer.from(JSON.stringify({ sub: userId, iat: nowMs, exp: nowMs + 7 * 24 * 60 * 60 * 1000 })).toString("base64url");
+  const sig = crypto.createHmac("sha256", secret).update(`${header}.${payload}`).digest("base64url");
+  return `${header}.${payload}.${sig}`;
+}
+
+export function verifyWorkerToken(token: string | undefined, secret: string): { sub: string; exp: number } | null {
+  if (!token || typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    const expectedSig = crypto.createHmac("sha256", secret).update(`${parts[0]}.${parts[1]}`).digest("base64url");
+    if (expectedSig !== parts[2]) return null;
+    if (typeof payload.exp === "number" && Date.now() > payload.exp) return null;
+    return { sub: String(payload.sub || ""), exp: payload.exp };
+  } catch {
+    return null;
+  }
+}
+
+export function sanitizeWorkerUser(user: any): any {
+  const role = String(user.role || "user");
+  const tier = String(user.subscriptionTier || "free");
+  const expiresAt = user.subscriptionExpiresAt ? new Date(user.subscriptionExpiresAt).getTime() : 0;
+  const isPro = role === "superadmin" || role === "admin" || (tier !== "free" && expiresAt > 0 && expiresAt > Date.now());
+  return { ...user, role, isPro };
+}
+
+export function findUserByEmailInSnapshot(snapshot: any, email: string): any | undefined {
+  if (!snapshot || !Array.isArray(snapshot.users)) return undefined;
+  const target = String(email || "").toLowerCase().trim();
+  if (!target) return undefined;
+  return snapshot.users.find((u: any) => String(u.email || "").toLowerCase().trim() === target);
 }
 
 export default {

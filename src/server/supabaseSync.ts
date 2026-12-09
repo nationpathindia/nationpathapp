@@ -243,6 +243,53 @@ export function mapDbArticleRow(
   };
 }
 
+export async function loadUsersFromDatabase(
+  supabase: SupabaseClient<any, "cms", any>,
+  snapshot: HydratedStoreState
+): Promise<void> {
+  try {
+    const { data: userRows } = await supabase
+      .from("users")
+      .select("*")
+      .order("created_at", { ascending: true });
+    if (Array.isArray(userRows) && userRows.length > 0) {
+      const kvUserMap = new Map(
+        (snapshot.users || []).map((u) => [String(u.email || "").toLowerCase(), u])
+      );
+      const dbUsers: Array<AuthUser & { passwordHash?: string }> = [];
+      for (const r of userRows as Array<Record<string, unknown>>) {
+        const email = String(r.email || "").toLowerCase();
+        if (!email || email.endsWith("@nationpath.test")) continue;
+        const prevKv = kvUserMap.get(email);
+        const role = String(r.role || "user") as AuthUser["role"];
+        const tier = String(r.subscription_tier || "free") as SubscriptionTier;
+        dbUsers.push({
+          id: String(r.legacy_mongo_id || r.id),
+          legacyMongoId: r.legacy_mongo_id ? String(r.legacy_mongo_id) : undefined,
+          name: String(r.name || email.split("@")[0]),
+          email,
+          mobile: r.mobile ? String(r.mobile) : undefined,
+          avatar: r.avatar ? String(r.avatar) : undefined,
+          role,
+          provider: r.provider ? String(r.provider) : "credentials",
+          subscriptionTier: tier,
+          subscriptionExpiresAt: r.subscription_expires_at
+            ? new Date(String(r.subscription_expires_at)).toISOString()
+            : null,
+          isPro: role === "superadmin" || role === "admin" || tier !== "free",
+          freeChartsUsed: Number(r.free_charts_used ?? prevKv?.freeChartsUsed ?? 0),
+          freeChartLimit: Number(r.free_chart_limit ?? prevKv?.freeChartLimit ?? 1),
+          passwordHash: r.password_hash ? String(r.password_hash) : prevKv?.passwordHash,
+          createdAt: r.created_at ? new Date(String(r.created_at)).toISOString() : undefined,
+        });
+      }
+      if (dbUsers.length > 0) snapshot.users = dbUsers;
+    }
+  } catch (uErr) {
+    console.warn("[Supabase Sync] Users read warning:", uErr);
+  }
+}
+
 export async function loadStateFromSupabase(
   supabase: SupabaseClient<any, "cms", any>,
   options: { includeAllArticles?: boolean } = {}
@@ -261,6 +308,8 @@ export async function loadStateFromSupabase(
     if (!data?.value) return { snapshot: null };
 
     const snapshot = data.value as HydratedStoreState;
+
+    await loadUsersFromDatabase(supabase, snapshot);
 
     if (options.includeAllArticles !== false) {
       const dbArticles: Article[] = [];
@@ -291,49 +340,6 @@ export async function loadStateFromSupabase(
         snapshot.articles = [...bySlug.values()].sort(
           (a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt)
         );
-      }
-
-      // Load normalized users (excluding @nationpath.test)
-      try {
-        const { data: userRows } = await supabase
-          .from("users")
-          .select("*")
-          .order("created_at", { ascending: true });
-        if (Array.isArray(userRows) && userRows.length > 0) {
-          const kvUserMap = new Map(
-            (snapshot.users || []).map((u) => [String(u.email || "").toLowerCase(), u])
-          );
-          const dbUsers: Array<AuthUser & { passwordHash?: string }> = [];
-          for (const r of userRows as Array<Record<string, unknown>>) {
-            const email = String(r.email || "").toLowerCase();
-            if (!email || email.endsWith("@nationpath.test")) continue;
-            const prevKv = kvUserMap.get(email);
-            const role = String(r.role || "user") as AuthUser["role"];
-            const tier = String(r.subscription_tier || "free") as SubscriptionTier;
-            dbUsers.push({
-              id: String(r.legacy_mongo_id || r.id),
-              legacyMongoId: r.legacy_mongo_id ? String(r.legacy_mongo_id) : undefined,
-              name: String(r.name || email.split("@")[0]),
-              email,
-              mobile: r.mobile ? String(r.mobile) : undefined,
-              avatar: r.avatar ? String(r.avatar) : undefined,
-              role,
-              provider: r.provider ? String(r.provider) : "credentials",
-              subscriptionTier: tier,
-              subscriptionExpiresAt: r.subscription_expires_at
-                ? new Date(String(r.subscription_expires_at)).toISOString()
-                : null,
-              isPro: role === "superadmin" || role === "admin" || tier !== "free",
-              freeChartsUsed: Number(r.free_charts_used ?? prevKv?.freeChartsUsed ?? 0),
-              freeChartLimit: Number(r.free_chart_limit ?? prevKv?.freeChartLimit ?? 1),
-              passwordHash: r.password_hash ? String(r.password_hash) : prevKv?.passwordHash,
-              createdAt: r.created_at ? new Date(String(r.created_at)).toISOString() : undefined,
-            });
-          }
-          if (dbUsers.length > 0) snapshot.users = dbUsers;
-        }
-      } catch (uErr) {
-        console.warn("[Supabase Sync] Users read warning:", uErr);
       }
 
       // Load aggregated daily/category analytics rollups
