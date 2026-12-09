@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { trackEvent } from "../utils/ga4";
 import type {
   AdSlot,
   Article,
@@ -92,6 +93,7 @@ interface AppContextValue {
   token: string | null;
   adminClaimed: boolean;
   setAuth: (user: AuthUser | null, token: string | null) => void;
+  logout: () => void;
   refreshMe: () => Promise<void>;
   data: BootstrapData | null;
   loading: boolean;
@@ -124,7 +126,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     () => (window.location.pathname || "/") + window.location.search
   );
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [token, setToken] = useState<string | null>(null);
+  const [token, setTokenState] = useState<string | null>(() => {
+    try { return localStorage.getItem("np_token"); } catch { return null; }
+  });
   const [adminClaimed, setAdminClaimed] = useState<boolean>(false);
   const [data, setData] = useState<BootstrapData | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -239,10 +243,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     refreshMe();
   }, [refreshMe]);
 
+  const setToken = useCallback((t: string | null) => {
+    setTokenState(t);
+    try {
+      if (t) localStorage.setItem("np_token", t);
+      else localStorage.removeItem("np_token");
+    } catch {}
+  }, []);
+
   const setAuth = useCallback((u: AuthUser | null, t: string | null) => {
     setUser(u);
     setToken(t);
   }, []);
+
+  const logout = useCallback(() => {
+    trackEvent("logout", { method: "email" });
+    setUser(null);
+    setToken(null);
+    try { localStorage.removeItem("np_token"); } catch {}
+    navigate("/");
+  }, [navigate]);
 
   const togglePinConstituency = useCallback((code: string) => {
     setPinnedConstituencies((prev) =>
@@ -259,6 +279,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         token,
         adminClaimed,
         setAuth,
+        logout,
         refreshMe,
         data,
         loading,

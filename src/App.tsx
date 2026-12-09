@@ -33,9 +33,11 @@ import { ElectionsPage } from "./client/components/ElectionsPage";
 import { TrendingPage } from "./client/components/TrendingPage";
 import { AstrologyPage, ZodiacIndexPage, ZodiacSignDetailPage } from "./client/components/AstrologyPage";
 import { StoriesHubPage, StoryViewerModal } from "./client/components/StoriesHubAndModal";
-import { AuthModal, PricingPage, UpgradeModal } from "./client/components/AuthAndPricing";
+import { AuthModal, PricingPage, PremiumMembershipPage, UpgradeModal } from "./client/components/AuthAndPricing";
 import { AdminCmsPage } from "./client/components/AdminCmsPage";
+import { AdminUserProfileView } from "./client/components/AdminUserProfileView";
 import { AdvertiserPortalPage, ReaderDashboardPage } from "./client/components/PortalsPages";
+import { ReaderProfilePage } from "./client/components/ReaderProfilePage";
 import { KidsLearningPage } from "./client/components/KidsLearningPage";
 import { MobileStickyAdBar } from "./client/components/AdSlotRenderer";
 import {
@@ -45,6 +47,7 @@ import {
   OfflineIndicator,
 } from "./client/components/PwaAndConsent";
 import { useRouteSeo } from "./client/utils/seo";
+import { initGA4, trackPageview } from "./client/utils/ga4";
 import type { AdSectionKey } from "./shared/types";
 
 function NotFoundPage({ path }: { path: string }) {
@@ -200,10 +203,14 @@ function RouterView() {
   if (clean === "/disclaimer") return <DisclaimerPage />;
   if (clean === "/corrections-grievance") return <CorrectionsGrievancePage />;
   if (clean === "/contact") return <ContactPage />;
+  if (clean === "/membership") return <PremiumMembershipPage />;
   if (clean === "/pricing") return <PricingPage />;
   if (clean === "/dashboard") return <ReaderDashboardPage />;
+  if (clean === "/profile") return <ReaderProfilePage />;
   if (clean === "/advertiser") return <AdvertiserPortalPage />;
   if (clean === "/admin") return <AdminCmsPage />;
+  const adminUserMatch = clean.match(/^\/admin\/users\/([^/]+)$/);
+  if (adminUserMatch) return <AdminCmsPage view="user" userId={decodeURIComponent(adminUserMatch[1])} />;
 
   const subCatMatch = clean.match(/^\/category\/([^/]+)\/([^/]+)$/);
   if (subCatMatch) {
@@ -255,9 +262,23 @@ function AppShell() {
   const clean = route.split("?")[0].replace(/\/+$/, "") || "/";
   const isAstroPortal = clean === "/astrology" || clean === "/astro" || clean.startsWith("/astro/");
   const isKidsPortal = clean === "/kids" || clean.startsWith("/kids/");
+  const isAdminPortal = clean === "/admin" || clean.startsWith("/admin/") || clean === "/profile" || clean.startsWith("/profile");
+  const isAdvertiserPortal = clean === "/advertiser" || clean.startsWith("/advertiser/");
+  const isIndependentPortal = isAdminPortal || isAdvertiserPortal;
 
   useRouteSeo(clean, data?.seoSettings, preferredLang, Boolean(user?.isPro));
   const stickyCtx = resolveRouteAdContext(clean);
+
+  // One-time GA4 initialization on mount
+  useEffect(() => {
+    initGA4();
+  }, []);
+
+  // Send a GA4 page view on every route change (initial load, SPA navigation,
+  // and browser back/forward via popstate -> route state update).
+  useEffect(() => {
+    trackPageview(clean);
+  }, [clean]);
 
   return (
     <div
@@ -269,7 +290,7 @@ function AppShell() {
         <AstroHeader />
       ) : isKidsPortal ? (
         <KidsHeader />
-      ) : (
+      ) : isIndependentPortal ? null : (
         <>
           <BreakingTickerBar />
           <Header />
@@ -285,15 +306,15 @@ function AppShell() {
       >
         <RouterView />
       </motion.div>
-      {isAstroPortal ? <AstroFooter /> : isKidsPortal ? <KidsFooter /> : <Footer />}
-      {stickyCtx.showSticky && (
+      {isAstroPortal ? <AstroFooter /> : isKidsPortal ? <KidsFooter /> : isIndependentPortal ? null : <Footer />}
+      {stickyCtx.showSticky && !isIndependentPortal && (
         <MobileStickyAdBar
           section={stickyCtx.section}
           categorySlug={stickyCtx.categorySlug}
           pagePath={clean}
         />
       )}
-      <MobileBottomNav />
+      {!isIndependentPortal && <MobileBottomNav />}
       <CookieConsentBanner />
       <CookiePreferencesModal />
       <StoryViewerModal />

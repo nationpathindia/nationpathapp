@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   ArrowRight,
   Bookmark,
-  ChevronDown,
   Flame,
   Languages,
   MessageSquare,
@@ -17,14 +16,21 @@ import {
 } from "lucide-react";
 import { getLocalizedArticleText, useApp } from "../context/AppContext";
 import { applySeoMetadata, buildArticleJsonLd } from "../utils/seo";
+import { trackEvent } from "../utils/ga4";
 import { DynamicAdSlot, useSectionAds } from "./AdSlotRenderer";
 import { ArticleImageFallback } from "./NewsHomePage";
-import ArticleIntelligence from "./intelligence/ArticleIntelligence";
+import ArticleBackground from "./intelligence/ArticleBackground";
+import ArticleExpertOpinion from "./intelligence/ArticleExpertOpinion";
+import ArticleFactCheck from "./intelligence/ArticleFactCheck";
 import ArticleKeyHighlights from "./intelligence/ArticleKeyHighlights";
+import ArticleKeyTakeaways from "./intelligence/ArticleKeyTakeaways";
 import ArticleReadingProgress from "./intelligence/ArticleReadingProgress";
 import ArticleShortBrief from "./intelligence/ArticleShortBrief";
+import ArticleSourceDesk from "./intelligence/ArticleSourceDesk";
+import ArticleTimeline from "./intelligence/ArticleTimeline";
 import ArticleWhatsNext from "./intelligence/ArticleWhatsNext";
 import ArticleWhyItMatters from "./intelligence/ArticleWhyItMatters";
+import ArticleFaq from "./intelligence/ArticleFaq";
 import {
   SUPPORTED_LANGUAGES,
   type Article,
@@ -55,7 +61,6 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
   const [speaking, setSpeaking] = useState(false);
   const [bookmarked, setBookmarked] = useState(false);
   const [fontScale, setFontScale] = useState<"sm" | "md" | "lg">("md");
-  const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
 
   // Reader Comments state
   const [comments, setComments] = useState<ArticleComment[]>([]);
@@ -102,6 +107,11 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
       .then((json) => {
         if (!cancelled && json?.article) {
           setArticle(json.article);
+          trackEvent("article_view", {
+            article_id: json.article.id,
+            category: json.article.category?.slug || "",
+            language: json.article.language || "",
+          });
         }
       })
       .catch(() => {});
@@ -160,9 +170,10 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
         lang: loc.resolvedLang,
         jsonLd: buildArticleJsonLd(article, baseUrl),
       },
-      data?.seoSettings
+      data?.seoSettings,
+      Boolean(user?.isPro)
     );
-  }, [article, data?.seoSettings, lang]);
+  }, [article, data?.seoSettings, lang, user?.isPro]);
 
   if (!article) {
     return (
@@ -489,7 +500,9 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
           )}
 
           <h1 className="news-display">{activeTitle}</h1>
-          <p className="text-lg sm:text-xl text-[#5f6368] leading-relaxed">{activeExcerpt}</p>
+          <p className="text-lg sm:text-xl font-medium text-[#1C1917] leading-relaxed text-wrap-pretty">
+            {activeExcerpt}
+          </p>
 
           {/* AUTHOR DESK CARD & DIRECT SOCIAL SHARE BAR */}
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#E7DFD2] bg-white px-4 py-3">
@@ -559,7 +572,7 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
           </div>
         </header>
 
-        {/* N02 BELOW HEADLINE */}
+        {/* N02 BELOW HEADLINE — IMMERSIVE HERO */}
         <DynamicAdSlot
           code="N02"
           section="article"
@@ -572,26 +585,38 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.3, ease: "easeOut" }}
-          className="aspect-[16/9] rounded-xl overflow-hidden border border-[#E7DFD2] shadow-xs"
+          className="relative overflow-hidden rounded-2xl border border-[#E7DFD2] shadow-[0_24px_50px_rgba(0,0,0,0.10)] bg-[#111111]"
         >
-          <ArticleImageFallback
-            src={article.primaryImage}
-            alt={article.primaryImageAlt || activeTitle}
-            categoryName={article.category?.name}
-            className="w-full h-full"
-          />
+          <div className="aspect-[3/2] md:aspect-video min-h-[440px] lg:min-h-[520px] w-full">
+            <ArticleImageFallback
+              src={article.primaryImage}
+              alt={article.primaryImageAlt || activeTitle}
+              categoryName={article.category?.name}
+              className="w-full h-full object-cover"
+            />
+          </div>
+          <div className="absolute inset-0 bg-gradient-to-t from-[#0B1220]/90 via-[#0B1220]/40 to-transparent" />
+          <div className="absolute bottom-0 left-0 p-5 sm:p-7 w-full">
+            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-white/25 bg-[#0B1220]/50 backdrop-blur-sm text-[10px] font-extrabold uppercase tracking-wider text-white">
+              {article.category?.name || "Dispatch"}
+            </div>
+            {article.imageCredit && (
+              <p className="mt-3 text-xs text-[#E7DFD2]/80 italic font-medium">
+                {article.imageCredit}
+              </p>
+            )}
+          </div>
         </motion.div>
-        {article.imageCredit && (
-          <p className="text-xs text-[#8b8f97] italic -mt-4">{article.imageCredit}</p>
-        )}
 
-        {/* 30-SEC BRIEF & EDITORIAL KEY HIGHLIGHTS */}
+        {/* OPENING INTELLIGENCE — immediately after the introduction, before the body */}
         <ArticleShortBrief brief={activeShortBrief} verdictBadge={factCheckVerdictBadge} />
+        <ArticleBackground background={article.background} />
         <ArticleKeyHighlights highlights={article.keyHighlights} />
+        <ArticleKeyTakeaways takeaways={article.keyTakeaways} />
 
         {/* MAIN READING COLUMN (65-75ch measure) WITH DYNAMIC PARAGRAPH AD INSERTION */}
         <div
-          className={`max-w-[70ch] space-y-5 leading-[1.82] text-[#1C1917] ${
+          className={`max-w-[70ch] space-y-6 leading-[1.82] text-[#1C1917] ${
             fontScale === "sm" ? "text-[15.5px]" : fontScale === "lg" ? "text-[19.5px]" : "text-[17px]"
           }`}
         >
@@ -662,76 +687,20 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
           className="md:hidden flex justify-center"
         />
 
-        {/* WHY IT MATTERS & FUTURE OUTLOOK */}
+        {/* DEEPER INTELLIGENCE — coherent editorial sequence after the body */}
+        <ArticleTimeline timeline={article.timeline} />
         <ArticleWhyItMatters whyItMatters={activeWhy} />
+        <ArticleExpertOpinion expertOpinion={article.expertOpinion} />
+        <ArticleFactCheck factCheck={article.factCheck} />
+
+        {/* CLOSING INTELLIGENCE */}
         <ArticleWhatsNext whatsNext={article.whatsNext} />
 
-        {/* NATIONPATH INTELLIGENCE DOSSIER (BACKGROUND, TIMELINE, EXPERT OPINION, FACT CHECK, TAKEAWAYS, SOURCE DESK) */}
-        <motion.div
-          initial={{ opacity: 0, y: 12 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true, amount: 0.1 }}
-          transition={{ duration: 0.28 }}
-        >
-          <ArticleIntelligence
-            background={article.background}
-            timeline={article.timeline}
-            expertOpinion={article.expertOpinion}
-            factCheck={article.factCheck}
-            keyTakeaways={article.keyTakeaways}
-            sourceDesk={article.sourceDesk}
-          />
-        </motion.div>
+        {/* SOURCE DESK — publication-grade source transparency */}
+        <ArticleSourceDesk sourceDesk={article.sourceDesk} />
 
-        {/* EXPANDABLE FAQ ACCORDION */}
-        {article.faqItems && article.faqItems.length > 0 && (
-          <section className="rounded-2xl border border-[#E7DFD2] bg-white p-6 space-y-4 shadow-[0_8px_24px_rgba(17,17,17,0.03)]">
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E7DFD2]">
-              <h3 className="text-xs font-extrabold uppercase tracking-[0.16em] text-[#163C80]">
-                Frequently Asked Questions
-              </h3>
-              <span className="px-2.5 py-0.5 rounded-md bg-[#FAF7F1] border border-[#E7DFD2] text-[11px] font-semibold text-[#8B6A25] tabular-nums">
-                {article.faqItems.length} {article.faqItems.length === 1 ? "Question" : "Questions"}
-              </span>
-            </div>
-            <div className="divide-y divide-[#E7DFD2]">
-              {article.faqItems.map((faq, idx) => {
-                const isOpen = openFaqIdx === idx;
-                return (
-                  <div key={idx} className="py-3.5 first:pt-1 last:pb-1">
-                    <button
-                      type="button"
-                      onClick={() => setOpenFaqIdx(isOpen ? null : idx)}
-                      aria-expanded={isOpen}
-                      className="w-full flex items-center justify-between gap-3 text-left text-sm sm:text-[15px] font-bold text-[#111111] hover:text-[#163C80] transition-colors"
-                    >
-                      <span>{faq.question}</span>
-                      <ChevronDown
-                        size={16}
-                        className={`shrink-0 text-[#163C80] transition-transform duration-200 ${isOpen ? "rotate-180" : ""}`}
-                      />
-                    </button>
-                    <AnimatePresence initial={false}>
-                      {isOpen && (
-                        <motion.div
-                          initial={{ height: 0, opacity: 0 }}
-                          animate={{ height: "auto", opacity: 1 }}
-                          exit={{ height: 0, opacity: 0 }}
-                          transition={{ duration: 0.2, ease: "easeOut" }}
-                          className="overflow-hidden"
-                        >
-                          <p className="text-sm text-[#475569] leading-relaxed mt-2.5 pr-2">
-                            {faq.answer}
-                          </p>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        )}
+        {/* FAQ — publication-quality accessible accordion for new and historical articles (ABSOLUTELY LAST) */}
+        <ArticleFaq items={article.faqItems || []} />
 
         {/* TOPIC TAGS */}
         {article.tags && article.tags.length > 0 && (

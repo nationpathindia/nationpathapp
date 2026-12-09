@@ -1,7 +1,8 @@
-import React, { useState } from "react";
-import { CheckCircle2, ShieldCheck, X } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { CheckCircle2, Clock, CreditCard, History, Mail, RefreshCw, ShieldCheck, X } from "lucide-react";
 import { useApp } from "../context/AppContext";
-import type { SubscriptionTier } from "../../shared/types";
+import { trackEvent } from "../utils/ga4";
+import type { AuthUser, PaymentTransaction, SubscriptionPlan, SubscriptionTier } from "../../shared/types";
 
 declare global {
   interface Window {
@@ -65,7 +66,12 @@ export function AuthModal() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ email }),
           });
-          const json = await res.json();
+          let json: { previewResetToken?: string; message?: string; error?: string } = {};
+          try {
+            json = await res.json();
+          } catch {
+            json = { error: `Server error: ${res.status} ${res.statusText}` };
+          }
           if (!res.ok) {
             setError(json.error || "Unable to issue reset code.");
             return;
@@ -85,7 +91,12 @@ export function AuthModal() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ email, token: resetToken, newPassword: password }),
         });
-        const json = await res.json();
+        let json: { success?: boolean; message?: string; error?: string } = {};
+        try {
+          json = await res.json();
+        } catch {
+          json = { error: `Server error: ${res.status} ${res.statusText}` };
+        }
         if (!res.ok) {
           setError(json.error || "Reset failed.");
           return;
@@ -122,12 +133,27 @@ export function AuthModal() {
             : { name, email, mobile, password }
         ),
       });
-      const json = await res.json();
+      let json: { user?: AuthUser; token?: string; error?: string } = {};
+      try {
+        json = await res.json();
+      } catch {
+        json = { error: `Server error: ${res.status} ${res.statusText}` };
+      }
       if (!res.ok) {
         setError(json.error || "Authentication failed.");
         return;
       }
+      if (!json.user || !json.token) {
+        setError("Invalid server response.");
+        return;
+      }
       setAuth(json.user, json.token);
+      // GA4 auth events (no PII: only event name + mode, no email/name/token)
+      if (mode === "register") {
+        trackEvent("sign_up", { method: "email", account_type: accountType });
+      } else if (mode === "login") {
+        trackEvent("login", { method: "email" });
+      }
       await refreshMe();
       setAuthModalOpen(false);
       showToast(`Welcome, ${json.user.name}`);
@@ -720,5 +746,367 @@ export function UpgradeModal() {
         <PricingCards onActivated={() => setUpgradeModalOpen(false)} />
       </div>
     </div>
+  );
+}
+
+export function PremiumMembershipPage() {
+  const { user, token, setAuth, setAuthModalOpen, showToast, refreshMe } = useApp();
+  const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
+  const [subscription, setSubscription] = useState<{
+    tier: SubscriptionTier;
+    isPro: boolean;
+    expiresAt: string | null;
+    entitlements: string[];
+    activePlan: SubscriptionPlan | null;
+    activeSubscription: { id: string; planCode: SubscriptionTier; amountInr: number; status: string; expiresAt: string } | null;
+    paymentHistory: PaymentTransaction[];
+  } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  useEffect(() => {
+    if (!user || !token) return;
+    const load = async () => {
+      try {
+        const [plansRes, subRes] = await Promise.all([
+          fetch("/api/subscriptions/plans"),
+          fetch("/api/user/subscription", { headers: { Authorization: `Bearer ${token}` } }),
+        ]);
+        if (plansRes.ok) {
+          const plansJson = await plansRes.json();
+          setPlans(plansJson.plans || []);
+        }
+        if (subRes.ok) {
+          setSubscription(await subRes.json());
+        } else if (subRes.status === 401) {
+          setAuth(null, null);
+          setAuthModalOpen(true);
+        }
+      } catch {
+        showToast("Failed to load membership details.");
+      }
+    };
+    load();
+  }, [user, token, refreshKey, showToast, setAuth, setAuthModalOpen]);
+
+  const refresh = () => setRefreshKey((k) => k + 1);
+
+  const subscribe = async (planCode: Exclude<SubscriptionTier, "free">) => {
+    if (!user || !token) {
+      setAuthModalOpen(true);
+      showToast("Please sign in to subscribe.");
+      return;
+    }
+    setBusy(planCode);
+    try {
+      const orderRes = await fetch("/api/payments/razorpay/order", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ planCode }),
+      });
+      const orderJson = await orderRes.json();
+      if (!orderRes.ok) {
+        showToast(orderJson.error || "Unable to initiate order.");
+        return;
+      }
+
+      if (orderJson.configured && orderJson.keyId) {
+        const loaded = await ensureRazorpayScript();
+        if (!loaded || !window.Razorpay) {
+          showToast("Razorpay checkout script failed to load.");
+          return;
+        }
+        await new Promise<void>((resolve) => {
+          const rzp = new window.Razorpay!({
+            key: orderJson.keyId,
+            amount: orderJson.amountPaise,
+            currency: orderJson.currency,
+            name: "NationPath",
+            description: `NationPath ${planCode === "yearly_1999" ? "Pro Yearly" : "Pro Monthly"}`,
+            order_id: orderJson.orderId,
+            prefill: {
+              name: user.name,
+              email: user.email,
+              contact: user.mobile || "",
+            },
+            theme: { color: "#163C80" },
+            handler: async (response: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) => {
+              const verifyRes = await fetch("/api/payments/razorpay/verify", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+                body: JSON.stringify({
+                  planCode,
+                  orderId: response.razorpay_order_id,
+                  paymentId: response.razorpay_payment_id,
+                  signature: response.razorpay_signature,
+                }),
+              });
+              const verifyJson = await verifyRes.json();
+              if (verifyRes.ok && verifyJson.user) {
+                setAuth(verifyJson.user, token);
+                showToast(verifyJson.message || "Premium activated!");
+                refresh();
+                refreshMe();
+              } else {
+                showToast(verifyJson.error || "Payment verification failed.");
+              }
+              resolve();
+            },
+            modal: { ondismiss: () => resolve() },
+          });
+          rzp.open();
+        });
+        return;
+      }
+
+      // Preview mode (Razorpay not configured)
+      const verifyRes = await fetch("/api/payments/razorpay/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          planCode,
+          orderId: orderJson.orderId,
+          paymentId: `pay_preview_${Date.now()}`,
+        }),
+      });
+      const verifyJson = await verifyRes.json();
+      if (!verifyRes.ok) {
+        showToast(verifyJson.error || "Checkout failed.");
+        return;
+      }
+      setAuth(verifyJson.user, token);
+      showToast(verifyJson.message);
+      refresh();
+      refreshMe();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const cancelSubscription = async (subscriptionId: string) => {
+    if (!token) return;
+    if (!window.confirm("Cancel your premium subscription? You'll keep access until the current period ends.")) return;
+    setBusy(subscriptionId);
+    try {
+      const res = await fetch(`/api/admin/subscriptions/${subscriptionId}/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ reason: "Reader requested cancellation" }),
+      });
+      if (res.ok) {
+        showToast("Subscription cancelled. Access continues until period end.");
+        refresh();
+        refreshMe();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || "Cancel failed.");
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const ENTITLEMENT_LABELS: Record<string, string> = {
+    ad_free: "Ad-free reading",
+    all_charts: "All charts (D1–D60)",
+    intelligence_reports: "Intelligence Reports",
+    priority_alerts: "Priority breaking alerts",
+    printable_pdf: "Printable PDF suite",
+    kids_lab: "Kids Lab access",
+    breaking_alerts: "Breaking news alerts",
+  };
+
+  const isExpired = (expiresAt: string | null) => !expiresAt || Date.now() > Date.parse(expiresAt);
+
+  return (
+    <main className="min-h-screen bg-[#FAF7F1]">
+      {/* Header */}
+      <header className="bg-white border-b border-[#E7DFD2]">
+        <div className="max-w-6xl mx-auto px-4 py-6">
+          <nav className="flex items-center gap-4 mb-6">
+            <button
+              type="button"
+              onClick={() => window.history.back()}
+              className="rounded-lg border border-[#E7DFD2] px-3 py-2 text-xs text-[#111111] hover:bg-[#FAF7F1]"
+            >
+              ← Back
+            </button>
+            <h1 className="font-[var(--font-heading)] text-xl font-bold text-[#111111]">Premium Membership</h1>
+          </nav>
+
+          {/* Current Plan Status */}
+          {subscription && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+              <div className="p-5 rounded-xl border border-[#E7DFD2] bg-[#FAF7F1]">
+                <div className="flex items-start justify-between gap-3 mb-2">
+                  <div>
+                    <div className="text-xs font-bold uppercase tracking-wider text-[#5f6368]">Your Plan</div>
+                    <div className="text-lg font-bold text-[#111111]">
+                      {subscription.activePlan ? subscription.activePlan.name : "Free Reader"}
+                    </div>
+                    <div className="text-xs text-[#5f6368] mt-0.5">
+                      {subscription.isPro ? "Premium Active" : "Free Tier"}
+                    </div>
+                  </div>
+                  <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${
+                    subscription.isPro && !isExpired(subscription.expiresAt)
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                      : "border-slate-200 bg-slate-100 text-slate-500"
+                  }`}>
+                    {subscription.isPro && !isExpired(subscription.expiresAt) ? "Active" : "Inactive"}
+                  </span>
+                </div>
+                {subscription.expiresAt && (
+                  <div className="text-xs text-slate-600">
+                    Expires {new Date(subscription.expiresAt).toLocaleDateString("en-IN")}
+                  </div>
+                )}
+                <div className="mt-3 space-y-1">
+                  <div className="text-xs font-semibold text-slate-600">Entitlements</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {subscription.entitlements.map((e) => (
+                      <span key={e} className="px-2 py-0.5 rounded bg-[#163C80]/10 text-[10px] font-medium text-[#163C80]">
+                        {ENTITLEMENT_LABELS[e] || e}
+                      </span>
+                    ))}
+                    {subscription.entitlements.length === 0 && (
+                      <span className="text-[10px] text-slate-400">Standard free features</span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-5 rounded-xl border border-[#E7DFD2] bg-white">
+                <div className="flex items-start justify-between gap-3 mb-2">
+                  <div>
+                    <div className="text-xs font-bold uppercase tracking-wider text-[#5f6368]">Payment History</div>
+                    <div className="text-lg font-bold text-[#111111]">
+                      ₹{(subscription.paymentHistory?.reduce((s, t) => s + (t.status === "completed" ? t.amountInr : 0), 0) || 0).toLocaleString("en-IN")}
+                    </div>
+                    <div className="text-xs text-[#5f6368] mt-0.5">Total Spent</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={refresh}
+                    className="rounded-lg border border-[#E7DFD2] px-2.5 py-1.5 text-xs text-[#163C80] hover:bg-[#FAF7F1]"
+                  >
+                    <RefreshCw size={14} className="mr-1" /> Refresh
+                  </button>
+                </div>
+                <div className="space-y-2">
+                  {subscription.paymentHistory && subscription.paymentHistory.length > 0 ? (
+                    subscription.paymentHistory.map((tx) => (
+                      <div key={tx.id} className="flex items-center justify-between py-2 border-b border-[#E7DFD2]/50 last:border-0">
+                        <div>
+                          <div className="text-xs font-medium text-[#111111]">{tx.planCode.replace("_", " ")}</div>
+                          <div className="text-[10px] text-slate-500">{new Date(tx.createdAt).toLocaleDateString("en-IN")}</div>
+                        </div>
+                        <div className="text-right">
+                          <div className={`text-xs font-bold tabular-nums ${
+                            tx.status === "completed" ? "text-emerald-700" : tx.status === "failed" ? "text-red-700" : "text-slate-500"
+                          }`}>
+                            {tx.status === "refunded" ? "Refunded" : tx.status === "failed" ? "Failed" : `₹${tx.amountInr}`}
+                          </div>
+                          <div className="text-[10px] text-slate-400">{tx.status}</div>
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="py-4 text-center text-xs text-slate-400">No payment history.</div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Active Subscription Actions */}
+          {subscription && subscription.activeSubscription && subscription.isPro && !isExpired(subscription.expiresAt) && (
+            <div className="p-5 rounded-xl border border-[#E7DFD2] bg-[#FAF7F1] mb-6">
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center gap-2">
+                  <Clock size={16} className="text-[#EA661B]" />
+                  <div className="text-xs font-bold uppercase tracking-wider text-[#EA661B]">
+                    Manage Subscription
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => cancelSubscription(subscription.activeSubscription!.id)}
+                  disabled={busy === subscription.activeSubscription!.id}
+                  className="rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
+                >
+                  {busy === subscription.activeSubscription!.id ? "Processing..." : "Cancel Subscription"}
+                </button>
+              </div>
+              <div className="text-xs text-slate-600 space-y-1">
+                <div>
+                  <span className="font-medium">Plan:</span> {subscription.activeSubscription!.planCode.replace("_", " ")}
+                </div>
+                <div>
+                  <span className="font-medium">Amount:</span> ₹{subscription.activeSubscription!.amountInr.toLocaleString("en-IN")}
+                </div>
+                <div>
+                  <span className="font-medium">Status:</span> {subscription.activeSubscription!.status}
+                </div>
+                <div>
+                  <span className="font-medium">Expires:</span> {new Date(subscription.activeSubscription!.expiresAt).toLocaleDateString("en-IN")}
+                </div>
+                <div className="text-[10px] text-slate-500 mt-1">
+                  Cancelling preserves access until the current period ends.
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Available Plans */}
+          {!subscription?.isPro && (
+            <div className="mb-6">
+              <h2 className="text-lg font-bold text-[#111111] mb-4">Choose a Premium Plan</h2>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                {plans.filter((p) => p.planCode !== "free" && p.isActive).map((plan) => {
+                  const alreadyHas = subscription?.activeSubscription?.planCode === plan.planCode;
+                  return (
+                    <div key={plan.id} className={`p-5 rounded-xl border ${
+                      alreadyHas ? "border-[#163C80] bg-[#163C80]/5" : "border-[#E7DFD2] bg-white hover:border-[#163C80]"
+                    }`}>
+                      <div className="space-y-3">
+                        <div className="flex items-baseline gap-1">
+                          <span className="font-mono text-2xl font-bold text-[#111111]">
+                            ₹{plan.priceInr === 0 ? "0" : plan.priceInr.toLocaleString("en-IN")}
+                          </span>
+                          <span className="text-xs text-[#5f6368]">/{plan.billingInterval === "year" ? "year" : "month"}</span>
+                        </div>
+                        <h3 className="font-bold text-[#111111]">{plan.name}</h3>
+                        <p className="text-xs text-slate-600">{plan.description}</p>
+                        <ul className="space-y-1 text-xs text-slate-600">
+                          {plan.entitlements.map((e) => (
+                            <li key={e} className="flex items-center gap-1.5">
+                              <CheckCircle2 size={12} className="text-[#163C80]" />
+                              {ENTITLEMENT_LABELS[e] || e}
+                            </li>
+                          ))}
+                        </ul>
+                        <button
+                          type="button"
+                          onClick={() => subscribe(plan.planCode as Exclude<SubscriptionTier, "free">)}
+                          disabled={alreadyHas || busy === plan.planCode}
+                          className={`w-full py-2.5 rounded-lg text-xs font-semibold ${
+                            alreadyHas
+                              ? "bg-slate-200 text-slate-500 border-slate-200"
+                              : "bg-[#163C80] text-white border-[#163C80] hover:bg-[#234E9A]"
+                          }`}
+                        >
+                          {alreadyHas ? "Active Plan" : busy === plan.planCode ? "Processing..." : `Activate ${plan.planCode.replace("_", " ")}`}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      </header>
+    </main>
   );
 }

@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { trackEvent } from "../utils/ga4";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Bell,
@@ -67,7 +68,6 @@ export function AdBanner({ placement }: { placement: string }) {
   if (!ad) return null;
 
   const handleClick = () => {
-    fetch(`/api/ads/${ad.id}/click`, { method: "POST" }).catch(() => {});
     if (ad.link) navigate(ad.link);
   };
 
@@ -277,7 +277,7 @@ export function Header() {
             className="flex items-center gap-2.5 whitespace-nowrap shrink-0 text-left group"
           >
             <img
-              src="/assets/aistudio/favicon-96x96_5f9c9d94.png"
+              src="/assets/nationpathassets/favicon-96x96_5f9c9d94.png"
               alt="NationPath"
               className="w-9 h-9 rounded-full object-contain ring-2 ring-[#EA661B]/25 group-hover:ring-[#EA661B]/60 transition"
             />
@@ -453,6 +453,7 @@ export function Header() {
                 { label: "My Reader Hub", path: "/dashboard" },
                 { label: "Advertiser Portal", path: "/advertiser" },
                 { label: "Pro Plans", path: "/pricing" },
+                { label: "Membership", path: "/membership" },
                 { label: "CMS Studio", path: "/admin" },
               ].map((item) => (
                 <button
@@ -838,6 +839,7 @@ export function Footer() {
     const json = await res.json();
     if (res.ok) {
       setEmail("");
+      trackEvent("newsletter_subscription", { method: "email" });
       showToast(json.message || "Subscribed to NationPath Daily Briefing.");
     } else {
       showToast(json.error || "Please enter a valid email address.");
@@ -851,7 +853,7 @@ export function Footer() {
         <div className="lg:col-span-4 space-y-5">
           <div className="flex items-center gap-3">
             <img
-              src="/assets/aistudio/web-app-manifest-192x192_996b3564.png"
+              src="/assets/nationpathassets/web-app-manifest-192x192_996b3564.png"
               alt="NationPath"
               className="w-11 h-11 rounded-full ring-2 ring-[#E7C978]/35"
             />

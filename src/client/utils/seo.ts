@@ -101,27 +101,8 @@ const DEFAULT_ADCASH_ZONE_ID = String(import.meta.env?.VITE_ADCASH_ZONE_ID || "3
 function ensureAnalyticsAndAdScripts(canonicalPath: string, globalSeo?: SeoSettings, isProUser = false) {
   if (typeof document === "undefined") return;
 
-  // 1. Google Analytics 4 (driven by VITE_GA_MEASUREMENT_ID with SPA page_path updates)
-  const gaId = String(import.meta.env?.VITE_GA_MEASUREMENT_ID || "").trim();
-  if (/^(G|AW|GT|UA)-[A-Z0-9-]+$/i.test(gaId)) {
-    if (!document.querySelector('script[data-np-ga="1"]')) {
-      const gtagSrc = document.createElement("script");
-      gtagSrc.async = true;
-      gtagSrc.src = `https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(gaId)}`;
-      gtagSrc.setAttribute("data-np-ga", "1");
-      document.head.appendChild(gtagSrc);
-
-      const gtagInline = document.createElement("script");
-      gtagInline.setAttribute("data-np-ga-init", "1");
-      gtagInline.text = `window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}window.gtag=gtag;gtag('js',new Date());gtag('config',${JSON.stringify(gaId)},{page_path:window.location.pathname});`;
-      document.head.appendChild(gtagInline);
-    } else {
-      const win = window as Window & { gtag?: (...args: unknown[]) => void };
-      if (typeof win.gtag === "function") {
-        win.gtag("config", gaId, { page_path: canonicalPath || window.location.pathname });
-      }
-    }
-  }
+  // Note: Google Analytics 4 is initialized centrally in src/App.tsx (AppShell)
+  // via src/client/utils/ga4.ts. Do not duplicate gtag script injection here.
 
   // Strict Kids Children's Policy + Pro + Admin Ad-Free Exclusion
   const cleanRoute = (canonicalPath || window.location.pathname || "/").toLowerCase();
@@ -346,7 +327,7 @@ export function buildArticleJsonLd(article: Article, baseUrl = "https://nationpa
         url: cleanBase,
         logo: {
           "@type": "ImageObject",
-          url: `${cleanBase}/assets/aistudio/web-app-manifest-512x512_4bffd6a4.png`,
+          url: `${cleanBase}/assets/nationpathassets/web-app-manifest-512x512_4bffd6a4.png`,
           width: 512,
           height: 512,
         },
