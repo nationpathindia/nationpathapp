@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import bcrypt from "bcryptjs";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type {
   AdCampaignRecord,
@@ -65,6 +66,7 @@ export interface CloudflareEnv {
   FIREBASE_PROJECT_ID?: string;
   RAZORPAY_KEY_ID?: string;
   RESEND_API_KEY?: string;
+  SESSION_SECRET?: string;
   VITE_FIREBASE_API_KEY?: string;
   VITE_FIREBASE_AUTH_DOMAIN?: string;
   VITE_FIREBASE_PROJECT_ID?: string;
@@ -678,42 +680,213 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
     }
     const { data: existing } = await supabase
       .from("users")
-      .select("*")
+      .select("id,email,name,role,password_hash")
       .eq("email", email)
       .maybeSingle();
     const row = existing as Record<string, unknown> | null;
     if (row) {
-      const alreadyClaimed = Boolean(row.admin_claimed);
       const role = String(row.role || "user");
-      if (alreadyClaimed && role !== "superadmin") {
+      if (role === "superadmin") {
         return json({ error: "Admin already claimed." }, 403, 0);
       }
     }
+    const { data: anySuperadmin } = await supabase
+      .from("users")
+      .select("id,email")
+      .eq("role", "superadmin")
+      .maybeSingle();
+    if (anySuperadmin) {
+      return json({ error: "Admin already claimed." }, 403, 0);
+    }
+    const passwordHash = hashPasswordWorker(password);
     const { error: upsertErr } = await supabase
       .from("users")
       .upsert({
         email,
         name: name || email.split("@")[0],
         mobile: mobile || null,
-        role: "admin",
-        admin_claimed: true,
+        role: "superadmin",
+        password_hash: passwordHash,
         updated_at: new Date().toISOString(),
       }, { onConflict: "email" });
     if (upsertErr) {
       return json({ error: upsertErr.message }, 500, 0);
     }
     const user = {
-      id: `admin-${email}`,
+      id: row ? String(row.id) : `admin-${email}`,
       email,
       name: name || email.split("@")[0],
       mobile: mobile || undefined,
-      role: "admin",
+      role: "superadmin",
       isPro: true,
       provider: "credentials",
-      adminClaimed: true,
     };
-    const token = `claim-${crypto.randomUUID()}`;
+    const secret = env.SESSION_SECRET || "";
+    if (!secret) {
+      return json({ error: "Auth service misconfigured." }, 503, 0);
+    }
+    const token = signWorkerToken(user.id, secret);
     return json({ user, token }, 200, 0);
+  }
+
+  if (path === "/api/auth/login" && request.method === "POST") {
+    const body = await readJsonBody<{ email?: string; password?: string }>(request) || {};
+    const email = String(body.email || "").toLowerCase().trim();
+    const password = String(body.password || "");
+    if (!email || !password) {
+      return json({ error: "Email and password required." }, 400, 0);
+    }
+    const supabase = createEdgeSupabase(env);
+    if (!supabase) {
+      return json({ error: "Auth service unavailable." }, 503, 0);
+    }
+    const { data: userRow } = await supabase
+      .from("users")
+      .select("id,email,name,mobile,role,password_hash,subscription_tier,subscription_expires_at,free_charts_used,free_chart_limit,is_active")
+      .eq("email", email)
+      .maybeSingle();
+    const row = userRow as Record<string, unknown> | null;
+    if (!row) {
+      return json({ error: "Invalid email or password." }, 401, 0);
+    }
+    const storedHash = row.password_hash ? String(row.password_hash) : undefined;
+    if (!storedHash || !verifyPasswordWorker(password, storedHash)) {
+      return json({ error: "Invalid email or password." }, 401, 0);
+    }
+    if (row.is_active === false) {
+      return json({ error: "Account is disabled. Please contact support." }, 401, 0);
+    }
+    const secret = env.SESSION_SECRET || "";
+    if (!secret) {
+      return json({ error: "Auth service misconfigured." }, 503, 0);
+    }
+    const user = {
+      id: String(row.id),
+      email: String(row.email),
+      name: String(row.name || ""),
+      mobile: row.mobile ? String(row.mobile) : undefined,
+      role: String(row.role || "user"),
+      subscriptionTier: String(row.subscription_tier || "free"),
+      subscriptionExpiresAt: row.subscription_expires_at ? String(row.subscription_expires_at) : null,
+      freeChartsUsed: Number(row.free_charts_used || 0),
+      freeChartLimit: Number(row.free_chart_limit || 1),
+      isPro: ["superadmin", "admin"].includes(String(row.role || "user")) || String(row.subscription_tier || "free") !== "free",
+      provider: "credentials",
+    };
+    const token = signWorkerToken(user.id, secret);
+    return json({ user, token }, 200, 0);
+  }
+
+  if (path === "/api/auth/me" && request.method === "GET") {
+    const authHeader = request.headers.get("Authorization") || "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : null;
+    if (!token) {
+      return json({ user: null, adminClaimed: false }, 200, 0);
+    }
+    const secret = env.SESSION_SECRET || "";
+    if (!secret) {
+      return json({ error: "Auth service misconfigured." }, 503, 0);
+    }
+    const decoded = verifyWorkerToken(token, secret);
+    if (!decoded) {
+      return json({ user: null, adminClaimed: false }, 200, 0);
+    }
+    const supabase = createEdgeSupabase(env);
+    if (!supabase) {
+      return json({ user: null, adminClaimed: false }, 200, 0);
+    }
+    const { data: userRow } = await supabase
+      .from("users")
+      .select("id,email,name,mobile,role,subscription_tier,subscription_expires_at,free_charts_used,free_chart_limit,is_active")
+      .eq("id", decoded.sub)
+      .maybeSingle();
+    const row = userRow as Record<string, unknown> | null;
+    if (!row || row.is_active === false) {
+      return json({ user: null, adminClaimed: false }, 200, 0);
+    }
+    const user = {
+      id: String(row.id),
+      email: String(row.email),
+      name: String(row.name || ""),
+      mobile: row.mobile ? String(row.mobile) : undefined,
+      role: String(row.role || "user"),
+      subscriptionTier: String(row.subscription_tier || "free"),
+      subscriptionExpiresAt: row.subscription_expires_at ? String(row.subscription_expires_at) : null,
+      freeChartsUsed: Number(row.free_charts_used || 0),
+      freeChartLimit: Number(row.free_chart_limit || 1),
+      isPro: ["superadmin", "admin"].includes(String(row.role || "user")) || String(row.subscription_tier || "free") !== "free",
+      provider: "credentials",
+    };
+    const adminClaimed = user.role === "superadmin";
+    return json({ user, adminClaimed }, 200, 0);
+  }
+
+  if (path === "/api/auth/register" && request.method === "POST") {
+    const body = await readJsonBody<{ name?: string; email?: string; mobile?: string; password?: string; accountType?: string }>(request) || {};
+    const email = String(body.email || "").toLowerCase().trim();
+    const password = String(body.password || "");
+    const name = String(body.name || "").trim();
+    const mobile = String(body.mobile || "").trim();
+    const accountType = String(body.accountType || "user");
+    if (!name || !email || !password) {
+      return json({ error: "Valid name, primary email, and password (6+ chars) are required." }, 400, 0);
+    }
+    if (password.length < 6) {
+      return json({ error: "Valid name, primary email, and password (6+ chars) are required." }, 400, 0);
+    }
+    const supabase = createEdgeSupabase(env);
+    if (!supabase) {
+      return json({ error: "Auth service unavailable." }, 503, 0);
+    }
+    const { data: existing } = await supabase
+      .from("users")
+      .select("id")
+      .eq("email", email)
+      .maybeSingle();
+    if (existing) {
+      return json({ error: "An account with this email already exists." }, 409, 0);
+    }
+    const role = accountType === "advertiser" ? "advertiser" : "user";
+    const passwordHash = hashPasswordWorker(password);
+    const { data: inserted, error: insertErr } = await supabase
+      .from("users")
+      .insert({
+        email,
+        name,
+        mobile: mobile || null,
+        role,
+        password_hash: passwordHash,
+        subscription_tier: "free",
+        free_charts_used: 0,
+        free_chart_limit: 1,
+        is_active: true,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .select("id")
+      .maybeSingle();
+    if (insertErr || !inserted) {
+      return json({ error: insertErr ? insertErr.message : "Registration failed." }, 500, 0);
+    }
+    const user = {
+      id: String(inserted.id),
+      email,
+      name,
+      mobile: mobile || undefined,
+      role,
+      subscriptionTier: "free",
+      subscriptionExpiresAt: null,
+      freeChartsUsed: 0,
+      freeChartLimit: 1,
+      isPro: false,
+      provider: "credentials",
+    };
+    const secret = env.SESSION_SECRET || "";
+    if (!secret) {
+      return json({ error: "Auth service misconfigured." }, 503, 0);
+    }
+    const token = signWorkerToken(user.id, secret);
+    return json({ user, token }, 201, 0);
   }
 
   // ----------------------------------------------------------------------------
@@ -1712,18 +1885,26 @@ async function runEdgeCronTasks(env: CloudflareEnv): Promise<void> {
 
 export function hashPasswordWorker(password: string): string {
   const salt = crypto.randomBytes(16).toString("hex");
-  const hash = crypto.createHmac("sha256", salt).update(password).digest("hex");
-  return `${salt}:${hash}`;
+  const derived = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${derived}`;
 }
 
 export function verifyPasswordWorker(password: string, storedHash: string): boolean {
   if (!storedHash || typeof storedHash !== "string") return false;
-  if (storedHash.startsWith("$2b$")) return false;
+  if (storedHash.startsWith("$2a$") || storedHash.startsWith("$2b$") || storedHash.startsWith("$2y$")) {
+    try {
+      return bcrypt.compareSync(password, storedHash);
+    } catch {
+      return false;
+    }
+  }
   const parts = storedHash.split(":");
   if (parts.length !== 2) return false;
-  const [salt, hash] = parts;
-  const expected = crypto.createHmac("sha256", salt).update(password).digest("hex");
-  return hash === expected;
+  const [salt, key] = parts;
+  if (!salt || !key) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const keyBuf = Buffer.from(key, "hex");
+  return derived.equals(keyBuf);
 }
 
 export function signWorkerToken(userId: string, secret: string): string {
