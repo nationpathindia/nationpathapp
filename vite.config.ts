@@ -89,11 +89,11 @@ export default defineConfig(() => {
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [
             /^\/api\//,
-            /^\/sitemap\.xml$/,
-            /^\/news-sitemap\.xml$/,
-            /^\/robots\.txt$/,
-            /^\/rss\.xml$/,
-            /^\/ads\.txt$/,
+            /^\/sitemap\.xml(\?.*)?$/,
+            /^\/news-sitemap\.xml(\?.*)?$/,
+            /^\/robots\.txt(\?.*)?$/,
+            /^\/rss\.xml(\?.*)?$/,
+            /^\/ads\.txt(\?.*)?$/,
           ],
           runtimeCaching: [
             {

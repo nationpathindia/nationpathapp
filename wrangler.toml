@@ -3,6 +3,9 @@ main = "src/worker.ts"
 compatibility_date = "2026-12-01"
 compatibility_flags = ["nodejs_compat"]
 
+[build]
+command = "npm run build:cloudflare"
+
 [assets]
 directory = "./dist"
 binding = "ASSETS"
@@ -13,5 +16,8 @@ NODE_ENV = "production"
 APP_URL = "https://nationpathindia.com"
 ADSENSE_PUBLISHER_ID = "ca-pub-3337012180933768"
 
+[ai]
+binding = "AI"
+
 [triggers]
-crons = ["*/15 * * * *", "35 18 * * *"]
+crons = ["0 * * * *", "35 18 * * *"]
