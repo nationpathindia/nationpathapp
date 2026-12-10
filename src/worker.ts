@@ -1847,7 +1847,18 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
     const state = await loadEdgeState(env);
     const canonical = (state.seoSettings?.canonicalBaseUrl || base).replace(/\/+$/, "");
     const pubName = state.seoSettings?.googleNewsPublicationName || "NationPath";
-    let recentArticles = (state.articles || []).filter((a) => isPublicArticleVisible(a) && !a.noIndex).slice(0, 250);
+    const now = Date.now();
+    const twoDaysAgoMs = now - 2 * 24 * 60 * 60 * 1000;
+    const isWithin48Hours = (a: { publishedAt?: string | null }) => {
+      if (!a.publishedAt) return false;
+      const publishedMs = Date.parse(a.publishedAt);
+      return Number.isFinite(publishedMs) && publishedMs <= now && publishedMs >= twoDaysAgoMs;
+    };
+    let recentArticles = (state.articles || [])
+      .filter((a) => isPublicArticleVisible(a) && !a.noIndex)
+      .filter(isWithin48Hours)
+      .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt))
+      .slice(0, 250);
     if (recentArticles.length < 50 && state.supabase) {
       try {
         const { data: rows } = await state.supabase
@@ -1859,9 +1870,11 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
           .order("published_at", { ascending: false })
           .limit(250);
         if (Array.isArray(rows) && rows.length > 0) {
-          recentArticles = rows.map((r) =>
-            mapDbArticleRow(r as Record<string, unknown>, state.categories, state.subcategories)
-          );
+          recentArticles = rows
+            .map((r) => mapDbArticleRow(r as Record<string, unknown>, state.categories, state.subcategories))
+            .filter(isWithin48Hours)
+            .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt))
+            .slice(0, 250);
         }
       } catch {
         // fallback snapshot
