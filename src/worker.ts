@@ -66,6 +66,8 @@ export interface CloudflareEnv {
   FIREBASE_PROJECT_ID?: string;
   RAZORPAY_KEY_ID?: string;
   RESEND_API_KEY?: string;
+  CONTACT_EMAIL?: string;
+  EMAIL_FROM?: string;
   SESSION_SECRET?: string;
   VITE_FIREBASE_API_KEY?: string;
   VITE_FIREBASE_AUTH_DOMAIN?: string;
@@ -887,6 +889,118 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
     }
     const token = signWorkerToken(user.id, secret);
     return json({ user, token }, 201, 0);
+  }
+
+  if (path === "/api/auth/forgot-password" && request.method === "POST") {
+    const body = await readJsonBody<{ email?: string }>(request) || {};
+    const email = String(body.email || "").toLowerCase().trim();
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return json({ error: "Provide a valid email address." }, 400, 0);
+    }
+    const supabase = createEdgeSupabase(env);
+    if (!supabase) {
+      return json({ error: "Auth service unavailable." }, 503, 0);
+    }
+    const { data: userRow } = await supabase
+      .from("users")
+      .select("id,email,profile")
+      .eq("email", email)
+      .maybeSingle();
+    const row = userRow as Record<string, unknown> | null;
+    let dispatchedProvider: "resend" | "stored_preview" = "stored_preview";
+    let rawToken: string | undefined;
+    if (row) {
+      const rawTokenBytes = crypto.randomBytes(24);
+      rawToken = rawTokenBytes.toString("hex");
+      const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
+      const expiresAt = new Date(Date.now() + 20 * 60 * 1000).toISOString();
+      const existingProfile = row.profile && typeof row.profile === "object" ? (row.profile as Record<string, unknown>) : {};
+      const updatedProfile = {
+        ...existingProfile,
+        password_reset_token_hash: tokenHash,
+        password_reset_expires_at: expiresAt,
+      };
+      await supabase
+        .from("users")
+        .update({ profile: updatedProfile })
+        .eq("id", String(row.id));
+      const resendApiKey = env.RESEND_API_KEY || "";
+      if (resendApiKey) {
+        try {
+          const contact = env.CONTACT_EMAIL || "briefing@nationpathindia.com";
+          const from = env.EMAIL_FROM || `Nation Path India <${contact}>`;
+          const res = await fetch("https://api.resend.com/emails", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${resendApiKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              from,
+              to: [email],
+              subject: "NationPath — Password Reset Verification Code",
+              html: `<p>Use the verification code below within 20 minutes to reset your NationPath password:</p><p style="font-size:18px;font-weight:bold;letter-spacing:1px;">${rawToken}</p>`,
+            }),
+          });
+          if (res.ok) dispatchedProvider = "resend";
+        } catch {
+          // email dispatch failure does not change the response
+        }
+      }
+    }
+    return json({
+      success: true,
+      provider: dispatchedProvider,
+      message: "If an account exists for this email, password reset instructions have been issued.",
+    }, 200, 0);
+  }
+
+  if (path === "/api/auth/reset-password" && request.method === "POST") {
+    const body = await readJsonBody<{ email?: string; token?: string; newPassword?: string }>(request) || {};
+    const email = String(body.email || "").toLowerCase().trim();
+    const rawToken = String(body.token || "");
+    const newPassword = String(body.newPassword || "");
+    if (!email || !rawToken || !newPassword) {
+      return json({ error: "Provide valid email, verification code, and new password (6+ chars)." }, 400, 0);
+    }
+    if (newPassword.length < 6 || newPassword.length > 120) {
+      return json({ error: "Provide valid email, verification code, and new password (6+ chars)." }, 400, 0);
+    }
+    const supabase = createEdgeSupabase(env);
+    if (!supabase) {
+      return json({ error: "Auth service unavailable." }, 503, 0);
+    }
+    const { data: userRow } = await supabase
+      .from("users")
+      .select("id,email,profile,password_hash")
+      .eq("email", email)
+      .maybeSingle();
+    const row = userRow as Record<string, unknown> | null;
+    if (!row) {
+      return json({ error: "Reset token is invalid or expired." }, 400, 0);
+    }
+    const profile = row.profile && typeof row.profile === "object" ? (row.profile as Record<string, unknown>) : {};
+    const storedHash = profile.password_reset_token_hash ? String(profile.password_reset_token_hash) : undefined;
+    const expiresAt = profile.password_reset_expires_at ? String(profile.password_reset_expires_at) : undefined;
+    if (!storedHash || !expiresAt || new Date(expiresAt).getTime() < Date.now()) {
+      return json({ error: "Reset token is invalid or expired." }, 400, 0);
+    }
+    const candidateHash = crypto.createHash("sha256").update(rawToken.trim()).digest("hex");
+    if (candidateHash !== storedHash) {
+      return json({ error: "Invalid reset token." }, 400, 0);
+    }
+    const passwordHash = hashPasswordWorker(newPassword);
+    const cleanedProfile = { ...profile };
+    delete cleanedProfile.password_reset_token_hash;
+    delete cleanedProfile.password_reset_expires_at;
+    await supabase
+      .from("users")
+      .update({
+        password_hash: passwordHash,
+        profile: cleanedProfile,
+      })
+      .eq("id", String(row.id));
+    return json({ success: true, message: "Password updated successfully. You may now sign in." }, 200, 0);
   }
 
   // ----------------------------------------------------------------------------
