@@ -1828,6 +1828,11 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
     });
   }
 
+  // Prevent SPA HTML fallback for unmatched API routes
+  if (path.startsWith("/api/")) {
+    return json({ error: "Not found." }, 404, 0);
+  }
+
   return null;
 }
 
