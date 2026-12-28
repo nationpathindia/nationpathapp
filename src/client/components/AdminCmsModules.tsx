@@ -39,6 +39,7 @@ import {
 import {
   AdsOverview,
   AstroStatus,
+  DailyPublishingComparison,
   PublishingTrend,
   TrafficChart,
   type DashboardPayload,
@@ -6502,11 +6503,7 @@ export function AnalyticsReportersModule({
           data90={dashboard.charts.dailyViews90}
           lifetimeData={dashboard.charts.lifetimeViews}
         />
-        <PublishingTrend
-          data={dashboard.charts.publishingTrend}
-          dailyData={dashboard.charts.publishingDaily}
-          lifetimeData={dashboard.charts.publishingLifetime}
-        />
+        <DailyPublishingComparison dailyData={dashboard.charts.publishingDaily} />
       </div>
 
       <section className="admin-card p-6 space-y-4 overflow-x-auto">

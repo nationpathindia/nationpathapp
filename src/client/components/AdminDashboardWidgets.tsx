@@ -288,20 +288,24 @@ export function TrafficChart({
                     <stop offset="100%" stopColor="var(--cms2-primary)" stopOpacity="0" />
                   </linearGradient>
                 </defs>
-                {/* Y-axis labels */}
-                {series.map((_, i) => {
-                  const y = 252 - (i / Math.max(1, series.length - 1)) * 190;
+                {/* Y-axis labels — fixed 5 ticks, never overlapping */}
+                {[0, 1, 2, 3, 4].map((i) => {
+                  const frac = i / 4;
+                  const y = 252 - frac * 190;
+                  const val = Math.round(maxViews * (1 - frac));
                   return (
                     <g key={`y-${i}`}>
                       <line x1={46} x2={56} y1={y} y2={y} stroke="var(--cms2-border)" strokeWidth="1" />
                       <text x={36} y={y + 4} fill="var(--cms2-text-muted)" fontSize="10" textAnchor="end" fontFamily="monospace">
-                        {Math.round((maxViews * (1 - i / Math.max(1, series.length - 1)))).toLocaleString("en-IN")}
+                        {val.toLocaleString("en-IN")}
                       </text>
                     </g>
                   );
                 })}
-                {/* X-axis labels */}
+                {/* X-axis labels — skip labels when too many to prevent overlap */}
                 {series.map((d, i) => {
+                  const step = series.length > 20 ? Math.ceil(series.length / 12) : 1;
+                  if (i % step !== 0 && i !== series.length - 1) return null;
                   const x = 56 + (i / Math.max(1, series.length - 1)) * 440;
                   const y = 266;
                   return (
@@ -493,6 +497,88 @@ export function PublishingTrend({
               ))}
             </div>
           </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  DailyPublishingComparison — Today vs Yesterday + 7/30-day trends    */
+/* ------------------------------------------------------------------ */
+export function DailyPublishingComparison({
+  dailyData,
+}: {
+  dailyData: Array<{ label: string; count: number }>;
+}) {
+  const safe = (Array.isArray(dailyData) ? dailyData : []).slice().reverse(); // newest first
+  const today = safe[0] ?? { label: "", count: 0 };
+  const yesterday = safe[1] ?? { label: "", count: 0 };
+  const last7 = safe.slice(0, 7);
+  const last30 = safe.slice(0, 30);
+  const total30 = last30.reduce((s, d) => s + d.count, 0);
+  const avg30 = last30.length > 0 ? Math.round(total30 / last30.length) : 0;
+  const peak = last30.length > 0 ? last30.reduce((a, b) => (b.count > a.count ? b : a)) : null;
+
+  return (
+    <section className="cms2-widget-card">
+      <div className="cms2-widget-header cms2-flex-between cms2-gap-2">
+        <div>
+          <h3 className="cms2-widget-title">Daily Publishing Comparison</h3>
+          <p className="text-[11px] cms2-text-muted">Actually published articles · Asia/Kolkata dates · excludes drafts and scheduled</p>
+        </div>
+      </div>
+      <div className="cms2-widget-body p-3">
+        {/* Today vs Yesterday */}
+        <div className="grid grid-cols-2 gap-3 mb-4">
+          <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3">
+            <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Today (IST)</p>
+            <div className="flex items-baseline gap-1 mt-1">
+              <p className="cms2-font-mono text-xl font-bold tabular-nums text-[var(--admin-text)]">{today.count}</p>
+              <p className="text-[10px] cms2-text-muted">{today.label}</p>
+            </div>
+          </div>
+          <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3">
+            <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Yesterday (IST)</p>
+            <div className="flex items-baseline gap-1 mt-1">
+              <p className="cms2-font-mono text-xl font-bold tabular-nums text-[var(--admin-text)]">{yesterday.count}</p>
+              <p className="text-[10px] cms2-text-muted">{yesterday.label}</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Delta */}
+        <div className="mb-4">
+          <div className="flex items-center gap-2 text-xs">
+            <span className="cms2-text-muted">Change vs yesterday:</span>
+            <span className={`cms2-font-mono font-bold tabular-nums ${today.count >= yesterday.count ? "text-[var(--cms2-success)]" : "text-[var(--cms2-warning)]"}`}>
+              {today.count >= yesterday.count ? "+" : ""}{(today.count - yesterday.count)}
+            </span>
+          </div>
+        </div>
+
+        {/* Last 7 days */}
+        <div className="mb-3">
+          <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted mb-1">Last 7 Days</p>
+          <div className="grid grid-cols-7 gap-1">
+            {last7.map((d) => (
+              <div key={d.label} className="flex flex-col items-center gap-1">
+                <p className="text-[10px] cms2-text-muted tabular-nums">{d.count}</p>
+                <p className="text-[9px] cms2-text-muted truncate">{d.label}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Last 30 days summary */}
+        <div className="grid grid-cols-2 gap-3 mt-3 text-xs cms2-text-muted">
+          <span>30-day total: <strong className="cms2-font-mono tabular-nums">{total30}</strong></span>
+          <span>Daily average: <strong className="cms2-font-mono tabular-nums">{avg30}</strong></span>
+        </div>
+        {peak && (
+          <div className="mt-2 text-xs cms2-text-muted">
+            Highest publishing day: <strong className="cms2-font-mono tabular-nums text-[var(--cms2-primary)]">{peak.count}</strong> on {peak.label}
+          </div>
         )}
       </div>
     </section>

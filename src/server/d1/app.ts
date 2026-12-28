@@ -977,14 +977,15 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       const rollup90 = lastNDays(90).map((d) => ({ label: d.label, views: rollupByDate.get(d.label) ?? 0 }));
       const dailyViews = lastNDays(30).map((d) => ({ label: d.label, views: rollupByDate.get(d.label) ?? 0 }));
 
-      // Activity feed from audit logs
-      const auditRows = await all("SELECT id, actor_name, action, summary, created_at FROM audit_logs ORDER BY created_at DESC LIMIT 20");
+      // Activity feed from audit logs — clean surrounding quotes from
+      // created_at so ORDER BY sorts correctly and timestamps parse reliably.
+      const auditRows = await all("SELECT id, actor_name, action, summary, created_at FROM audit_logs ORDER BY REPLACE(created_at, '\"', '') DESC LIMIT 20");
       const activity = (auditRows as any[]).map((r) => ({
         id: r.id,
         actor: r.actor_name ?? "system",
         action: r.action ?? "update",
         target: r.summary ?? r.resource_id ?? "",
-        timestamp: r.created_at ?? new Date().toISOString(),
+        timestamp: cleanTimestamp(r.created_at) ?? new Date().toISOString(),
       }));
 
       // Active poll + recent
@@ -1616,41 +1617,40 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       if (req.method === "POST") {
         const body = await req.json().catch(() => null);
         if (!body) return bad("invalid body");
-        // Handle media upload (R2 if binding available, otherwise D1 data URL storage)
+        // Handle media upload. R2 (nationpath-media) is the required production
+        // storage backend for uploaded images. D1 stores metadata and object
+        // references only — never image bytes.
         if (body.dataUrl && typeof body.dataUrl === "string") {
-          const r2 = (db as any).__r2 ?? null;
-          // Check if R2 binding is available on env
-          const envR2 = (globalThis as any).__testEnv?.R2;
           const publicBase = "https://media.nationpathindia.com";
-          let uploadedUrl = body.dataUrl;
-          let storage = "d1-dataurl";
-          let sizeBytes = Math.round(body.dataUrl.length * 0.75);
+          const mimeMatch = body.dataUrl.match(/^data:(image\/[a-z0-9+.-]+);/i);
+          const mime = mimeMatch ? mimeMatch[1] : "image/png";
+          const ext = mime.split("/")[1]?.replace("jpeg", "jpg") || "png";
+          const safeFolder = (body.folder || "uploads").replace(/[^a-z0-9_-]/gi, "") || "uploads";
+          const filename = `${safeFolder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+          const base64 = body.dataUrl.split(",")[1];
+          const buffer = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
 
-          // Try R2 upload if binding is available
-          const r2Binding = env?.R2 ?? (req as any).env?.R2 ?? (globalThis as any).R2;
-          if (r2Binding && typeof r2Binding.put === "function") {
-            try {
-              const mimeMatch = body.dataUrl.match(/^data:(image\/[a-z0-9+.-]+);/i);
-              const mime = mimeMatch ? mimeMatch[1] : "image/png";
-              const ext = mime.split("/")[1]?.replace("jpeg", "jpg") || "png";
-              const safeFolder = (body.folder || "uploads").replace(/[^a-z0-9_-]/gi, "") || "uploads";
-              const filename = `${safeFolder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
-              const base64 = body.dataUrl.split(",")[1];
-              const buffer = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-              const uploaded = await r2Binding.put(filename, buffer, { httpMetadata: { contentType: mime } });
-              if (uploaded) {
-                uploadedUrl = `${publicBase}/${filename}`;
-                storage = "r2";
-                sizeBytes = buffer.length;
-              }
-            } catch (e) {
-              // Fall back to D1 data URL storage
+          // Resolve R2 binding from the request environment.
+          const r2Binding = (req as any).env?.R2 ?? env?.R2 ?? (globalThis as any).R2;
+          if (!r2Binding || typeof r2Binding.put !== "function") {
+            return json({ error: "R2 media storage binding is not available." }, 500);
+          }
+
+          let uploadedUrl: string;
+          try {
+            const uploaded = await r2Binding.put(filename, buffer, { httpMetadata: { contentType: mime } });
+            if (!uploaded) {
+              return json({ error: "R2 object upload returned no confirmation." }, 500);
             }
+            uploadedUrl = `${publicBase}/${filename}`;
+          } catch (e) {
+            // Do NOT silently fall back to D1 data URL storage. Report the
+            // failure so the frontend can surface a real error and retry.
+            return json({ error: "R2 upload failed: " + (e instanceof Error ? e.message : String(e)) }, 500);
           }
 
           const id = body.id || `media-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-          const mimeMatch = body.dataUrl.match(/^data:(image\/[a-z0-9+.-]+);/i);
-          const mimeType = mimeMatch ? mimeMatch[1] : "image/png";
+          const sizeBytes = buffer.length;
           const asset = {
             id,
             title: body.title?.trim() || "Uploaded Media",
@@ -1658,8 +1658,8 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
             alt_text: body.altText?.trim() || body.title?.trim() || "Media asset",
             credit: body.credit?.trim() || "Admin",
             folder: body.folder || "general",
-            storage,
-            mime_type: mimeType,
+            storage: "r2",
+            mime_type: mime,
             size_bytes: sizeBytes,
             uploaded_by: "Admin",
             created_at: new Date().toISOString(),

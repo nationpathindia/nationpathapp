@@ -195,6 +195,8 @@ export function NewsHomePage() {
   const [remoteSearchTotal, setRemoteSearchTotal] = useState<number>(0);
   const [loadingSearch, setLoadingSearch] = useState(false);
   const [featuredElection, setFeaturedElection] = useState<ElectionRecord | null>(null);
+  const [categoryArticles, setCategoryArticles] = useState<Record<string, Article[]>>({});
+  const [categoryArticlesLoading, setCategoryArticlesLoading] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     const qParam = new URLSearchParams(window.location.search).get("q");
@@ -222,6 +224,50 @@ export function NewsHomePage() {
       active = false;
     };
   }, []);
+
+  // Fetch 4 eligible published articles per category so every category box
+  // can render 1 lead + 3 supporting articles regardless of the bootstrap
+  // page limit (which returns only ~10 articles across all categories).
+  useEffect(() => {
+    let active = true;
+    let cancelled = false;
+    const slugs = (data.categories || []).map((c) => c.slug).filter(Boolean);
+    if (!slugs.length) return;
+
+    const pending = slugs.map((slug) => {
+      setCategoryArticlesLoading((prev) => ({ ...prev, [slug]: true }));
+      return (async () => {
+        try {
+          const res = await fetch(`/api/news/articles?category=${encodeURIComponent(slug)}&limit=4`);
+          if (!active || cancelled) return;
+          if (!res.ok) {
+            setCategoryArticles((prev) => ({ ...prev, [slug]: [] }));
+            setCategoryArticlesLoading((prev) => ({ ...prev, [slug]: false }));
+            return;
+          }
+          const json = await res.json();
+          if (!active || cancelled) return;
+          const articles: Article[] = (json?.articles || []).map((a: any) => ({
+            ...a,
+            publishedAt: a.publishedAt ?? a.createdAt ?? null,
+            readingTime: a.readingTime ?? 0,
+            primaryImage: a.primaryImage ?? null,
+            category: a.category ?? { id: "", name: slug, slug },
+          }));
+          setCategoryArticles((prev) => ({ ...prev, [slug]: articles }));
+        } catch {
+          setCategoryArticles((prev) => ({ ...prev, [slug]: [] }));
+        } finally {
+          if (!cancelled) setCategoryArticlesLoading((prev) => ({ ...prev, [slug]: false }));
+        }
+      })();
+    });
+
+    return () => {
+      active = false;
+      cancelled = true;
+    };
+  }, [data.categories]);
 
   const weatherMap: Record<string, { temp: string; aqi: string; cond: string }> = {
     "New Delhi": { temp: "24°C", aqi: "Clear Haze", cond: "Humidity 44% · Wind 9 km/h" },
@@ -811,7 +857,7 @@ export function NewsHomePage() {
           {/* DYNAMIC NEWSPAPER CATEGORY SHOWCASES WITH PREMIUM EDITORIAL FRAMING */}
           {!trimmedQuery &&
             data.categories.map((cat, catIdx) => {
-              const items = data.articles.filter((a) => a.category?.slug === cat.slug).slice(0, 4);
+              const items = (categoryArticles[cat.slug] || []).slice(0, 4);
               if (!items.length) return null;
               const lead = items[0];
               const leadLoc = getLocalizedArticleText(lead, preferredLang);
