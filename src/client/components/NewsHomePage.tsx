@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { getLocalizedArticleText, useApp } from "../context/AppContext";
 import { safeDate } from "../utils/seo";
-import { getArticleReadingTime } from "../utils/readingTime";
+import { getArticleReadingTime, getArticleReadingTimeMin } from "../utils/readingTime";
 import { DynamicAdSlot } from "./AdSlotRenderer";
 import { AdsterraDisplayBanner } from "./AdsterraLoader";
 import { NpSkeleton, NpSkeletonHero, NpSkeletonLine } from "./NpSkeleton";
@@ -576,9 +576,7 @@ export function NewsHomePage() {
                           </span>
                         )}
                         <span aria-hidden="true">·</span>
-                        {getArticleReadingTime(hero) > 0 && (
-  <span>{getArticleReadingTime(hero)} min read</span>
-)}
+                        <span>{getArticleReadingTimeMin(hero)} min read</span>
                         <span aria-hidden="true">·</span>
                         <span className="tabular-nums">{hero.views.toLocaleString("en-IN")} views</span>
                       </div>
@@ -785,9 +783,7 @@ export function NewsHomePage() {
                                 </>
                               )}
                               <span aria-hidden="true">·</span>
-                              {getArticleReadingTime(art) > 0 && (
-  <span>{getArticleReadingTime(art)} min read</span>
-)}
+                              <span>{getArticleReadingTimeMin(art)} min read</span>
                               {loc.isTranslated && (
                                 <span className="text-[10px] uppercase font-semibold text-[#8B6A25]">
                                   · {loc.resolvedLang.toUpperCase()}
@@ -881,58 +877,81 @@ export function NewsHomePage() {
 
                   {/* DESK STORIES BODY */}
                   <div className="p-4 sm:p-6">
-                    {layoutStyle === 1 && items.length >= 3 ? (
-                      /* STYLE B: 3-COLUMN VISUAL SHOWCASE */
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-5">
-                        {items.slice(0, 3).map((art) => {
-                          const loc = getLocalizedArticleText(art, preferredLang);
-                          return (
-                            <button
-                              key={art.id}
-                              type="button"
-                              onClick={() => openArticle(art)}
-                              className="group rounded-xl border border-[#E7DFD2] bg-[#FAF7F1]/55 hover:bg-white hover:border-[#163C80]/40 hover:shadow-sm overflow-hidden text-left flex flex-col transition"
-                            >
-                              <div className="aspect-[16/10] w-full overflow-hidden relative">
-                                <ArticleImageFallback
-                                  src={art.primaryImage}
-                                  alt={loc.title}
-                                  categoryName={cat.name}
-                                  className="w-full h-full news-img-zoom"
-                                />
-                                {art.subcategory?.name && (
-                                  <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-white/95 text-[10px] font-bold uppercase tracking-wider text-[#163C80] shadow-xs">
-                                    {art.subcategory.name}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="p-4 space-y-2 flex-1 flex flex-col justify-between">
-                                <div>
-                                  <h3 className="news-headline text-base leading-snug line-clamp-2 group-hover:text-[#163C80] transition-colors">
-                                    {loc.title}
-                                  </h3>
-                                  <p className="text-xs text-[#5f6368] line-clamp-2 mt-1.5">{loc.excerpt}</p>
-                                </div>
-                                <div className="pt-2 border-t border-[#E7DFD2]/70 flex items-center justify-between text-[11px] text-[#5f6368]">
-                                  {getArticleReadingTime(art) > 0 && (
-  <span>{getArticleReadingTime(art)} min read</span>
-)}
-                                  <span className="font-semibold text-[#163C80] group-hover:text-[#EA661B]">
-                                    Read →
-                                  </span>
-                                </div>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    ) : layoutStyle === 2 ? (
-                      /* STYLE C: FEATURED EDITORIAL LEAD + THUMBNAIL TRIO */
-                      <div className="space-y-4">
+                    {layoutStyle === 1 ? (
+                      /* STYLE B: FEATURED LEAD + COMPACT SUPPORTING SIDE-BY-SIDE */
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-5">
                         <button
                           type="button"
                           onClick={() => openArticle(lead)}
-                          className="w-full group rounded-xl border border-[#E7DFD2] bg-[#FAF7F1]/60 hover:bg-white hover:border-[#163C80]/40 overflow-hidden text-left grid grid-cols-1 sm:grid-cols-12 transition"
+                          className="sm:col-span-6 group rounded-xl border border-[#E7DFD2] bg-[#FAF7F1]/55 hover:bg-white hover:border-[#163C80]/40 hover:shadow-sm overflow-hidden text-left flex flex-col transition"
+                        >
+                          <div className="aspect-[16/10] w-full overflow-hidden relative">
+                            <ArticleImageFallback
+                              src={lead.primaryImage}
+                              alt={leadLoc.title}
+                              categoryName={cat.name}
+                              className="w-full h-full news-img-zoom"
+                            />
+                            {lead.subcategory?.name && (
+                              <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-white/95 text-[10px] font-bold uppercase tracking-wider text-[#163C80] shadow-xs">
+                                {lead.subcategory.name}
+                              </span>
+                            )}
+                          </div>
+                          <div className="p-4 space-y-2 flex-1 flex flex-col justify-between">
+                            <div>
+                              <h3 className="news-headline text-base leading-snug line-clamp-2 group-hover:text-[#163C80] transition-colors">
+                                {leadLoc.title}
+                              </h3>
+                              <p className="text-xs text-[#5f6368] line-clamp-2 mt-1.5">{leadLoc.excerpt}</p>
+                            </div>
+                            <div className="pt-2 border-t border-[#E7DFD2]/70 flex items-center justify-between text-[11px] text-[#5f6368]">
+                              <span>{getArticleReadingTimeMin(lead)} min read</span>
+                              <span className="font-semibold text-[#163C80] group-hover:text-[#EA661B]">
+                                Read →
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+
+                        {sideItems.length > 0 && (
+                          <div className="sm:col-span-6 flex flex-col gap-3">
+                            {sideItems.map((art) => {
+                              const loc = getLocalizedArticleText(art, preferredLang);
+                              return (
+                                <button
+                                  key={art.id}
+                                  type="button"
+                                  onClick={() => openArticle(art)}
+                                  className="group rounded-xl border border-[#E7DFD2] bg-white hover:border-[#163C80]/40 hover:shadow-xs p-3.5 text-left flex items-center gap-3.5 flex-1 transition"
+                                >
+                                  <div className="w-20 h-16 rounded-lg overflow-hidden border border-[#E7DFD2] shrink-0">
+                                    <ArticleImageFallback
+                                      src={art.primaryImage}
+                                      alt={loc.title}
+                                      categoryName={cat.name}
+                                      className="w-full h-full news-img-zoom"
+                                    />
+                                  </div>
+                                  <div className="space-y-1 min-w-0 flex-1">
+                                    <h3 className="news-headline text-sm sm:text-base leading-snug line-clamp-2 group-hover:text-[#163C80] transition-colors">
+                                      {loc.title}
+                                    </h3>
+                                    <span>{getArticleReadingTimeMin(art)} min read</span>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    ) : layoutStyle === 2 ? (
+                      /* STYLE C: FEATURED EDITORIAL LEAD + COMPACT SUPPORTING SIDE-BY-SIDE */
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-5">
+                        <button
+                          type="button"
+                          onClick={() => openArticle(lead)}
+                          className="sm:col-span-6 group rounded-xl border border-[#E7DFD2] bg-[#FAF7F1]/60 hover:bg-white hover:border-[#163C80]/40 overflow-hidden text-left grid grid-cols-1 sm:grid-cols-12 transition"
                         >
                           <div className="sm:col-span-5 aspect-[16/10] sm:aspect-auto sm:min-h-[210px] overflow-hidden relative">
                             <ArticleImageFallback
@@ -954,9 +973,7 @@ export function NewsHomePage() {
                                 <span aria-hidden="true">·</span>
                                 <span>{lead.authorName || "NationPath Desk"}</span>
                                 <span aria-hidden="true">·</span>
-                                {getArticleReadingTime(lead) > 0 && (
-  <span>{getArticleReadingTime(lead)} min read</span>
-)}
+                                <span>{getArticleReadingTimeMin(lead)} min read</span>
                               </div>
                               <h3 className="news-headline text-lg sm:text-2xl leading-snug group-hover:text-[#163C80] transition-colors">
                                 {leadLoc.title}
@@ -972,7 +989,7 @@ export function NewsHomePage() {
                         </button>
 
                         {sideItems.length > 0 && (
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                          <div className="sm:col-span-6 flex flex-col gap-3">
                             {sideItems.map((art) => {
                               const loc = getLocalizedArticleText(art, preferredLang);
                               return (
@@ -980,9 +997,9 @@ export function NewsHomePage() {
                                   key={art.id}
                                   type="button"
                                   onClick={() => openArticle(art)}
-                                  className="group rounded-xl border border-[#E7DFD2] bg-white hover:border-[#163C80]/45 hover:shadow-xs p-3.5 text-left flex items-start gap-3 transition"
+                                  className="group rounded-xl border border-[#E7DFD2] bg-white hover:border-[#163C80]/40 hover:shadow-xs p-3.5 text-left flex items-center gap-3.5 flex-1 transition"
                                 >
-                                  <div className="w-16 h-16 rounded-lg overflow-hidden border border-[#E7DFD2] shrink-0">
+                                  <div className="w-20 h-16 rounded-lg overflow-hidden border border-[#E7DFD2] shrink-0">
                                     <ArticleImageFallback
                                       src={art.primaryImage}
                                       alt={loc.title}
@@ -990,9 +1007,9 @@ export function NewsHomePage() {
                                       className="w-full h-full news-img-zoom"
                                     />
                                   </div>
-                                  <div className="min-w-0 flex-1 space-y-1">
+                                  <div className="space-y-1 min-w-0 flex-1">
                                     <div className="text-[10px] font-semibold uppercase tracking-wider text-[#163C80] truncate">
-                                      {art.subcategory?.name || cat.name}{getArticleReadingTime(art) > 0 ? ` · ${getArticleReadingTime(art)}m` : ""}
+                                      {art.subcategory?.name || cat.name} · {getArticleReadingTimeMin(art)}m
                                     </div>
                                     <h3 className="news-headline text-sm leading-snug line-clamp-2 group-hover:text-[#163C80] transition-colors">
                                       {loc.title}
@@ -1030,7 +1047,7 @@ export function NewsHomePage() {
                           <div className="p-4 sm:p-5 space-y-2 flex-1 flex flex-col justify-between">
                             <div className="space-y-2">
                               <div className="text-xs text-[#5f6368]">
-                                {lead.authorName || "NationPath Desk"} · {lead.readingTime} min read
+                                {lead.authorName || "NationPath Desk"} · {getArticleReadingTimeMin(lead)} min read
                               </div>
                               <h3 className="news-headline text-lg leading-snug group-hover:text-[#163C80] transition-colors">
                                 {leadLoc.title}
@@ -1068,7 +1085,7 @@ export function NewsHomePage() {
                                           {art.subcategory.name} ·{" "}
                                         </span>
                                       ) : null}
-                                      {art.readingTime} min read
+                                      {getArticleReadingTimeMin(art)} min read
                                     </div>
                                     <h3 className="news-headline text-sm sm:text-base leading-snug line-clamp-2 group-hover:text-[#163C80] transition-colors">
                                       {loc.title}
@@ -1174,7 +1191,7 @@ export function NewsHomePage() {
                       className="news-card p-6 text-left bg-[#FAF7F1] space-y-2.5"
                     >
                       <span className="text-xs font-semibold text-[#8B6A25]">
-                        {ed.authorName || "Editorial Board"}{getArticleReadingTime(ed) > 0 ? ` · ${getArticleReadingTime(ed)} min read` : ""}
+                        {ed.authorName || "Editorial Board"} · {getArticleReadingTimeMin(ed)} min read
                       </span>
                       <h3 className="news-headline text-xl italic">{loc.title}</h3>
                       <p className="text-sm text-[#5f6368] line-clamp-2">{loc.excerpt}</p>

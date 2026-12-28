@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   BarChart3,
   CheckCircle2,
+  CloudUpload,
   Clock,
   Database,
   Edit2,

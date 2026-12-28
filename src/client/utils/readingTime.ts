@@ -25,3 +25,19 @@ export function getArticleReadingTime(article: {
   }
   return 0;
 }
+
+/**
+ * Get the display reading time for an article card.
+ *
+ * Always returns at least 1 for any existing article, so cards never show
+ * "0 min read". Uses stored readingTime where available (> 0), otherwise
+ * calculates from full content via calculateReadingTime. Falls back to 1
+ * minute minimum for any article that exists (has content or stored readingTime).
+ */
+export function getArticleReadingTimeMin(article: {
+  content?: string | null;
+  readingTime?: number | null;
+}): number {
+  const rt = getArticleReadingTime(article);
+  return rt > 0 ? rt : 1;
+}
