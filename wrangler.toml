@@ -10,7 +10,7 @@ command = "npm run build:cloudflare"
 directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = [ "/sitemap.xml", "/news-sitemap.xml", "/robots.txt", "/rss.xml", "/ads.txt", "/api/*", "/news/*" ]
+run_worker_first = [ "/sitemap.xml", "/news-sitemap.xml", "/robots.txt", "/rss.xml", "/ads.txt", "/api/*", "/news/*", "/assets/*" ]
 
 [vars]
 NODE_ENV = "production"
