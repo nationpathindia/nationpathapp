@@ -4732,7 +4732,22 @@ export default {
   async fetch(request: Request, env: CloudflareEnv): Promise<Response> {
     const edgeResp = await handleEdgeRequest(request, env);
     if (edgeResp) return applyRequestCors(edgeResp, request, env);
-    if (env.ASSETS) return env.ASSETS.fetch(request);
+    if (env.ASSETS) {
+      const assetResp = await env.ASSETS.fetch(request);
+      // Prevent SPA fallback from masking missing hashed asset files (e.g.
+      // stale chunk references after a deployment). When the browser requests
+      // a versioned asset (.js/.css/etc.) and the server returns index.html
+      // instead, the browser rejects it with a strict MIME-type error.
+      const url = new URL(request.url);
+      const isAsset = /\.[a-z0-9]{2,5}$/i.test(url.pathname);
+      if (isAsset && assetResp.ok) {
+        const ct = assetResp.headers.get("content-type") || "";
+        if (ct.includes("text/html")) {
+          return new Response("Not Found", { status: 404 });
+        }
+      }
+      return assetResp;
+    }
     return new Response("Not Found", { status: 404 });
   },
   async scheduled(

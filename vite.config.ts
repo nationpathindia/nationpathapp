@@ -117,15 +117,35 @@ export default defineConfig(() => {
           ],
           runtimeCaching: [
             {
+              // HTML navigation: always try network first so stale cached
+              // index.html (referencing old chunk hashes) is never served
+              // after a deployment. Falls back to cache only when offline.
+              urlPattern: ({ url }: { url: URL }) =>
+                url.origin === self.location.origin &&
+                (url.pathname === "/" || url.pathname.endsWith(".html")),
+              handler: "NetworkFirst",
+              options: {
+                cacheName: "html-navigation-cache",
+                networkTimeoutSeconds: 3,
+                expiration: {
+                  maxEntries: 10,
+                  maxAgeSeconds: 60 * 60 * 24,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
               // Hashed JS chunks (lazy routes): safe to cache-first because
               // a new deploy emits new hashed URLs.
               urlPattern: ({ url }: { url: URL }) =>
                 url.origin === self.location.origin &&
                 url.pathname.startsWith("/assets/") &&
                 url.pathname.endsWith(".js"),
-              handler: 'CacheFirst',
+              handler: "CacheFirst",
               options: {
-                cacheName: 'js-chunks-cache',
+                cacheName: "js-chunks-cache",
                 expiration: {
                   maxEntries: 80,
                   maxAgeSeconds: 60 * 60 * 24 * 30,
