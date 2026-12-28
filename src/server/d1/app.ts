@@ -26,7 +26,7 @@ import { verifyToken, adminClaimed } from "./auth";
 import { slugify } from "../articleIntegrity";
 import { validateAnalyticsEvent, hashVisitorIdentifiers, identityFromHeaders, deviceClassFromUA, referrerHostFromHeader, shouldCaptureEvent } from "../analyticsEvents";
 import { ANALYTICS_MODULES } from "../analyticsEvents";
-import { calculateReadingTime } from "../shared/utils/readingTime";
+import { calculateReadingTime } from "../../shared/utils/readingTime";
 import { ANALYTICS_RANGES, analyticsWindow, istDateKey, type AnalyticsRange } from "../analyticsReporting";
 
 const OG_IMAGE_RE = /<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["'][^>]*>/i;
@@ -281,7 +281,7 @@ async function requireAdmin(db: D1Database, adminToken: string, expected: string
   return false;
 }
 
-function mapArticleCreateBody(body: any, id: string, slug: string): any {
+async function mapArticleCreateBody(body: any, id: string, slug: string): Promise<any> {
   const gallery = Array.isArray(body.images) && body.images.length ? body.images : body.primaryImage ? [body.primaryImage] : [];
   const now = toSqliteTimestamp(new Date());
   const excerpt = body.excerpt
@@ -394,7 +394,7 @@ export async function handleArticlesApi(db: D1Database, req: Request, url: URL, 
           while (await slugTaken(slug) && guard++ < 5) slug = `${slug}-${crypto.randomUUID().slice(0, 4)}`;
         }
         const id = typeof body.id === "string" && body.id.trim() ? body.id.trim() : `art-${crypto.randomUUID().slice(0, 8)}`;
-        const mapped = mapArticleCreateBody(body, id, slug);
+        const mapped = await mapArticleCreateBody(body, id, slug);
         await repo.upsert(mapped);
         return json(await repo.getById(id), 201);
       }
