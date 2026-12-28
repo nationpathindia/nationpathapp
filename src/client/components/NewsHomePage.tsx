@@ -229,9 +229,10 @@ export function NewsHomePage() {
   // can render 1 lead + 3 supporting articles regardless of the bootstrap
   // page limit (which returns only ~10 articles across all categories).
   useEffect(() => {
+    if (!data?.categories) return;
     let active = true;
     let cancelled = false;
-    const slugs = (data.categories || []).map((c) => c.slug).filter(Boolean);
+    const slugs = data.categories.map((c) => c.slug).filter(Boolean);
     if (!slugs.length) return;
 
     const pending = slugs.map((slug) => {
@@ -267,7 +268,7 @@ export function NewsHomePage() {
       active = false;
       cancelled = true;
     };
-  }, [data.categories]);
+  }, [data?.categories]);
 
   const weatherMap: Record<string, { temp: string; aqi: string; cond: string }> = {
     "New Delhi": { temp: "24°C", aqi: "Clear Haze", cond: "Humidity 44% · Wind 9 km/h" },
