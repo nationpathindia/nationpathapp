@@ -883,7 +883,7 @@ export function NewsHomePage() {
                         <button
                           type="button"
                           onClick={() => openArticle(lead)}
-                          className="sm:col-span-6 group rounded-xl border border-[#E7DFD2] bg-[#FAF7F1]/55 hover:bg-white hover:border-[#163C80]/40 hover:shadow-sm overflow-hidden text-left flex flex-col transition"
+                          className="sm:col-span-6 group rounded-xl border border-[#E7DFD2] bg-[#FAF7F1]/55 hover:bg-white hover:border-[#163C80]/40 hover:shadow-md overflow-hidden text-left flex flex-col transition duration-200"
                         >
                           <div className="aspect-[16/10] w-full overflow-hidden relative">
                             <ArticleImageFallback
@@ -893,22 +893,22 @@ export function NewsHomePage() {
                               className="w-full h-full news-img-zoom"
                             />
                             {lead.subcategory?.name && (
-                              <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-white/95 text-[10px] font-bold uppercase tracking-wider text-[#163C80] shadow-xs">
+                              <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded bg-[#163C80]/90 text-white text-[10px] font-bold uppercase tracking-wider shadow-sm">
                                 {lead.subcategory.name}
                               </span>
                             )}
                           </div>
-                          <div className="p-4 space-y-2 flex-1 flex flex-col justify-between">
-                            <div>
-                              <h3 className="news-headline text-base leading-snug line-clamp-2 group-hover:text-[#163C80] transition-colors">
+                          <div className="p-4 sm:p-5 space-y-2 flex-1 flex flex-col justify-between">
+                            <div className="space-y-2">
+                              <h3 className="news-headline text-lg sm:text-xl leading-snug line-clamp-2 group-hover:text-[#163C80] transition-colors font-bold">
                                 {leadLoc.title}
                               </h3>
-                              <p className="text-xs text-[#5f6368] line-clamp-2 mt-1.5">{leadLoc.excerpt}</p>
+                              <p className="text-xs sm:text-sm text-[#5f6368] line-clamp-2 mt-1.5">{leadLoc.excerpt}</p>
                             </div>
-                            <div className="pt-2 border-t border-[#E7DFD2]/70 flex items-center justify-between text-[11px] text-[#5f6368]">
-                              <span>{getArticleReadingTimeMin(lead)} min read</span>
-                              <span className="font-semibold text-[#163C80] group-hover:text-[#EA661B]">
-                                Read →
+                            <div className="pt-3 border-t border-[#E7DFD2]/70 flex items-center justify-between text-[11px] text-[#5f6368]">
+                              <span className="font-semibold">{getArticleReadingTimeMin(lead)} min read</span>
+                              <span className="font-semibold text-[#163C80] group-hover:text-[#EA661B] inline-flex items-center gap-1">
+                                Read → <ArrowRight size={12} />
                               </span>
                             </div>
                           </div>
@@ -923,9 +923,9 @@ export function NewsHomePage() {
                                   key={art.id}
                                   type="button"
                                   onClick={() => openArticle(art)}
-                                  className="group rounded-xl border border-[#E7DFD2] bg-white hover:border-[#163C80]/40 hover:shadow-xs p-3.5 text-left flex items-center gap-3.5 flex-1 transition"
+                                  className="group rounded-xl border border-[#E7DFD2] bg-white hover:border-[#163C80]/40 hover:shadow-sm p-3 text-left flex items-center gap-3 flex-1 transition duration-200"
                                 >
-                                  <div className="w-20 h-16 rounded-lg overflow-hidden border border-[#E7DFD2] shrink-0">
+                                  <div className="w-20 h-16 rounded-lg overflow-hidden border border-[#E7DFD2] shrink-0 flex-shrink-0">
                                     <ArticleImageFallback
                                       src={art.primaryImage}
                                       alt={loc.title}
@@ -934,10 +934,12 @@ export function NewsHomePage() {
                                     />
                                   </div>
                                   <div className="space-y-1 min-w-0 flex-1">
-                                    <h3 className="news-headline text-sm sm:text-base leading-snug line-clamp-2 group-hover:text-[#163C80] transition-colors">
+                                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[#163C80] truncate">
+                                      {art.subcategory?.name || cat.name} · {getArticleReadingTimeMin(art)}m
+                                    </div>
+                                    <h3 className="news-headline text-sm sm:text-base leading-snug line-clamp-2 group-hover:text-[#163C80] transition-colors font-semibold">
                                       {loc.title}
                                     </h3>
-                                    <span>{getArticleReadingTimeMin(art)} min read</span>
                                   </div>
                                 </button>
                               );
@@ -951,7 +953,7 @@ export function NewsHomePage() {
                         <button
                           type="button"
                           onClick={() => openArticle(lead)}
-                          className="sm:col-span-6 group rounded-xl border border-[#E7DFD2] bg-[#FAF7F1]/60 hover:bg-white hover:border-[#163C80]/40 overflow-hidden text-left grid grid-cols-1 sm:grid-cols-12 transition"
+                          className="sm:col-span-6 group rounded-xl border border-[#E7DFD2] bg-[#FAF7F1]/60 hover:bg-white hover:border-[#163C80]/40 hover:shadow-md overflow-hidden text-left grid grid-cols-1 sm:grid-cols-12 transition duration-200"
                         >
                           <div className="sm:col-span-5 aspect-[16/10] sm:aspect-auto sm:min-h-[210px] overflow-hidden relative">
                             <ArticleImageFallback
@@ -960,7 +962,7 @@ export function NewsHomePage() {
                               categoryName={cat.name}
                               className="w-full h-full news-img-zoom"
                             />
-                            <span className="absolute top-3 left-3 px-2.5 py-0.5 rounded bg-[#080F1C]/85 text-[10px] font-bold uppercase tracking-wider text-[#E7C978]">
+                            <span className="absolute top-3 left-3 px-2.5 py-0.5 rounded bg-[#080F1C]/90 text-[10px] font-bold uppercase tracking-wider text-[#E7C978] shadow-sm">
                               {lead.subcategory?.name || cat.name}
                             </span>
                           </div>
@@ -973,9 +975,9 @@ export function NewsHomePage() {
                                 <span aria-hidden="true">·</span>
                                 <span>{lead.authorName || "NationPath Desk"}</span>
                                 <span aria-hidden="true">·</span>
-                                <span>{getArticleReadingTimeMin(lead)} min read</span>
+                                <span className="font-semibold">{getArticleReadingTimeMin(lead)} min read</span>
                               </div>
-                              <h3 className="news-headline text-lg sm:text-2xl leading-snug group-hover:text-[#163C80] transition-colors">
+                              <h3 className="news-headline text-lg sm:text-2xl leading-snug group-hover:text-[#163C80] transition-colors font-bold">
                                 {leadLoc.title}
                               </h3>
                               <p className="text-xs sm:text-sm text-[#5f6368] line-clamp-2">
@@ -997,9 +999,9 @@ export function NewsHomePage() {
                                   key={art.id}
                                   type="button"
                                   onClick={() => openArticle(art)}
-                                  className="group rounded-xl border border-[#E7DFD2] bg-white hover:border-[#163C80]/40 hover:shadow-xs p-3.5 text-left flex items-center gap-3.5 flex-1 transition"
+                                  className="group rounded-xl border border-[#E7DFD2] bg-white hover:border-[#163C80]/40 hover:shadow-sm p-3 text-left flex items-center gap-3 flex-1 transition duration-200"
                                 >
-                                  <div className="w-20 h-16 rounded-lg overflow-hidden border border-[#E7DFD2] shrink-0">
+                                  <div className="w-20 h-16 rounded-lg overflow-hidden border border-[#E7DFD2] shrink-0 flex-shrink-0">
                                     <ArticleImageFallback
                                       src={art.primaryImage}
                                       alt={loc.title}
@@ -1011,7 +1013,7 @@ export function NewsHomePage() {
                                     <div className="text-[10px] font-semibold uppercase tracking-wider text-[#163C80] truncate">
                                       {art.subcategory?.name || cat.name} · {getArticleReadingTimeMin(art)}m
                                     </div>
-                                    <h3 className="news-headline text-sm leading-snug line-clamp-2 group-hover:text-[#163C80] transition-colors">
+                                    <h3 className="news-headline text-sm leading-snug line-clamp-2 group-hover:text-[#163C80] transition-colors font-semibold">
                                       {loc.title}
                                     </h3>
                                   </div>
@@ -1029,7 +1031,7 @@ export function NewsHomePage() {
                           onClick={() => openArticle(lead)}
                           className={`${
                             sideItems.length > 0 ? "sm:col-span-6" : "sm:col-span-12"
-                          } group rounded-xl border border-[#E7DFD2] bg-[#FAF7F1]/55 hover:bg-white hover:border-[#163C80]/40 overflow-hidden text-left flex flex-col transition`}
+                          } group rounded-xl border border-[#E7DFD2] bg-[#FAF7F1]/55 hover:bg-white hover:border-[#163C80]/40 hover:shadow-md overflow-hidden text-left flex flex-col transition duration-200`}
                         >
                           <div className="aspect-[16/10] w-full overflow-hidden relative">
                             <ArticleImageFallback
@@ -1039,7 +1041,7 @@ export function NewsHomePage() {
                               className="w-full h-full news-img-zoom"
                             />
                             {lead.subcategory?.name && (
-                              <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-white/95 text-[10px] font-bold uppercase tracking-wider text-[#163C80] shadow-xs">
+                              <span className="absolute top-2.5 left-2.5 px-2.5 py-0.5 rounded bg-[#163C80]/90 text-white text-[10px] font-bold uppercase tracking-wider shadow-sm">
                                 {lead.subcategory.name}
                               </span>
                             )}
@@ -1047,9 +1049,9 @@ export function NewsHomePage() {
                           <div className="p-4 sm:p-5 space-y-2 flex-1 flex flex-col justify-between">
                             <div className="space-y-2">
                               <div className="text-xs text-[#5f6368]">
-                                {lead.authorName || "NationPath Desk"} · {getArticleReadingTimeMin(lead)} min read
+                                {lead.authorName || "NationPath Desk"} · <span className="font-semibold">{getArticleReadingTimeMin(lead)} min read</span>
                               </div>
-                              <h3 className="news-headline text-lg leading-snug group-hover:text-[#163C80] transition-colors">
+                              <h3 className="news-headline text-lg leading-snug group-hover:text-[#163C80] transition-colors font-bold">
                                 {leadLoc.title}
                               </h3>
                               <p className="text-xs sm:text-sm text-[#5f6368] line-clamp-2">
@@ -1068,9 +1070,9 @@ export function NewsHomePage() {
                                   key={art.id}
                                   type="button"
                                   onClick={() => openArticle(art)}
-                                  className="group rounded-xl border border-[#E7DFD2] bg-white hover:border-[#163C80]/40 hover:shadow-xs p-3.5 text-left flex items-center gap-3.5 flex-1 transition"
+                                  className="group rounded-xl border border-[#E7DFD2] bg-white hover:border-[#163C80]/40 hover:shadow-sm p-3 text-left flex items-center gap-3 flex-1 transition duration-200"
                                 >
-                                  <div className="w-20 h-16 rounded-lg overflow-hidden border border-[#E7DFD2] shrink-0">
+                                  <div className="w-20 h-16 rounded-lg overflow-hidden border border-[#E7DFD2] shrink-0 flex-shrink-0">
                                     <ArticleImageFallback
                                       src={art.primaryImage}
                                       alt={loc.title}
@@ -1085,9 +1087,9 @@ export function NewsHomePage() {
                                           {art.subcategory.name} ·{" "}
                                         </span>
                                       ) : null}
-                                      {getArticleReadingTimeMin(art)} min read
+                                      <span className="font-semibold">{getArticleReadingTimeMin(art)} min read</span>
                                     </div>
-                                    <h3 className="news-headline text-sm sm:text-base leading-snug line-clamp-2 group-hover:text-[#163C80] transition-colors">
+                                    <h3 className="news-headline text-sm sm:text-base leading-snug line-clamp-2 group-hover:text-[#163C80] transition-colors font-semibold">
                                       {loc.title}
                                     </h3>
                                   </div>

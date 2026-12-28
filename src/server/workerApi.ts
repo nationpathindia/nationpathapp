@@ -3792,6 +3792,35 @@ async function dispatchStoreApi(ctx: Ctx): Promise<Response | null> {
   }
 
   // -------------------------------------------------------------------------
+  // D1 Intelligence — Cloudflare D1 usage metrics (Section D2)
+  // -------------------------------------------------------------------------
+  if (method === "GET" && path === "/api/admin/d1-usage") {
+    const g = requireStaff(ctx); if (isGuardFail(g)) return g.response;
+    // Cloudflare D1 usage is only available via the Cloudflare API with an
+    // API token, which is not provisioned in this environment. Never expose
+    // provider tokens to the browser; fetch securely on the server if configured.
+    const cfApiToken = envStr(ctx.env, "CLOUDFLARE_API_TOKEN");
+    const accountId = envStr(ctx.env, "CLOUDFLARE_ACCOUNT_ID");
+    const databaseId = envStr(ctx.env, "D1_DATABASE_ID");
+    if (!cfApiToken || !accountId || !databaseId) {
+      return jsonResponse({
+        dailyRowsRead: "Not available from provider API",
+        dailyRowsWritten: "Not available from provider API",
+        monthlyRowsRead: "Not available from provider API",
+        monthlyRowsWritten: "Not available from provider API",
+        storageConsumed: "Not available from provider API",
+        monthlyAllowance: undefined,
+        utilizationPct: undefined,
+        updatedAt: new Date().toISOString(),
+        note: "CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID / D1_DATABASE_ID not configured.",
+      });
+    }
+    return jsonResponse({
+      error: "Cloudflare Analytics API usage endpoint not implemented for this account.",
+    }, 501);
+  }
+
+  // -------------------------------------------------------------------------
   // PHASE 6 — Elections admin, astrology extras, Kids admin, RAG, AI, cron
   // -------------------------------------------------------------------------
   if (method === "POST" && path === "/api/admin/elections") {

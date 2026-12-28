@@ -71,11 +71,13 @@ import {
   CommandOverview,
   ContentIntelligence,
   DashboardPayload,
+  D1UsagePanel,
   EditorialOperations,
   NewsroomPanel,
   PollOverview,
   PublishingCommand,
   PublishingTrend,
+  QuickActions,
   StatCard,
   StatsGrid,
   SystemHealth,
@@ -491,22 +493,24 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
               </div>
             </header>
 
-          {!view && dashboard?.system?.supabaseStatus === "degraded" && (
-            <div className="cms2-card p-4 border-[var(--cms2-warning)] bg-[var(--cms2-warning-soft)] text-[var(--cms2-warning)] text-xs flex items-start gap-2">
-              <ShieldAlert size={16} className="shrink-0 mt-0.5 text-[var(--cms2-warning)]" />
-              <div>
-                <strong>Supabase Connectivity Degraded:</strong>{" "}
-                {dashboard.system.supabaseError ||
-                  "Check SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY and ensure migrations 001–003 are applied."}
-              </div>
-            </div>
-          )}
-
-          {/* 1. INTELLIGENCE CENTER — Central Command Dashboard */}
           {!view && section === "dashboard" && dashboard && overview && (
             <div className="space-y-6 md:space-y-8">
               {/* A. Command Overview — Header + six KPI cards */}
               <CommandOverview dashboard={dashboard} now={now} tzLabel={tzLabel} tz={tz} onRefresh={reloadAll} />
+
+              {/* C1. Quick Actions — Command Centre toolbar */}
+              <QuickActions
+                onCreateArticle={() => setSection("posts")}
+                onCreateStory={() => setSection("stories")}
+                onCreateLive={() => setSection("live")}
+                onCreatePoll={() => setSection("polls")}
+                onManageArticles={() => setSection("posts")}
+                onMediaLibrary={() => setSection("media")}
+                onScheduledQueue={() => setSection("scheduling")}
+                onAnalytics={() => setSection("analytics")}
+                onReports={() => setSection("reports")}
+                onSeoSitemap={() => setSection("seo")}
+              />
 
               {/* Main: Audience Traffic + Publishing Cadence charts side by side */}
               <section className="grid lg:grid-cols-12 gap-6">
@@ -566,6 +570,9 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
 
               {/* F. System Intelligence */}
               <SystemIntelligence system={dashboard.system} />
+
+              {/* D2. D1 Usage — Cloudflare D1 metrics */}
+              <D1UsagePanel token={token} />
             </div>
           )}
 

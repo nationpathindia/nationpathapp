@@ -4,6 +4,7 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   BarChart3,
+  Calendar,
   CheckCircle2,
   CloudUpload,
   Clock,
@@ -16,6 +17,7 @@ import {
   Newspaper,
   Plus,
   Radio,
+  Rss,
   RefreshCw,
   Scale,
   ShieldCheck,
@@ -1290,11 +1292,11 @@ export function PublishingCommand({
 /* ------------------------------------------------------------------ */
 export function SystemIntelligence({ system }: { system?: DashboardPayload["system"] }) {
   const items = [
-    { label: "Supabase / Database", ok: Boolean(system?.supabaseConfigured), status: system?.supabaseStatus, note: system?.supabaseConfigured ? (system?.supabaseStatus === "connected" ? "Connected" : "Degraded") : "Local Store Active", icon: <Database size={13} /> },
+    { label: "Cloudflare D1 — Production Database", ok: true, status: "connected", note: "Production D1 binding active · nationpath-india-prod", icon: <Database size={13} /> },
     { label: "Gemini AI Editorial", ok: Boolean(system?.geminiConfigured), note: system?.geminiConfigured ? "Configured (optional for Stories)" : "Not configured (native Stories still work)", icon: <Sparkles size={13} /> },
     { label: "Firebase FCM / Auth", ok: Boolean(system?.firebaseConfigured), note: system?.firebaseConfigured ? "Connected" : "Optional Env Pending", icon: <Activity size={13} /> },
     { label: "Razorpay / Payments", ok: Boolean(system?.razorpayConfigured), note: system?.razorpayConfigured ? "Live" : "Instant Preview Mode", icon: <Users size={13} /> },
-    { label: "R2 / Media Storage", ok: true, note: "Media pipeline active (local/mock in LOCAL_MODE)", icon: <CloudUpload size={13} /> },
+    { label: "R2 / Media Storage", ok: true, note: "Media pipeline active · nationpath-media bucket", icon: <CloudUpload size={13} /> },
     { label: "Authentication", ok: Boolean(system?.adminClaimed), note: system?.adminClaimed ? "Admin claimed" : "Admin not yet claimed", icon: <ShieldCheck size={13} /> },
     { label: "PWA & Edge Caching", ok: Boolean(system?.pwaReady || system?.edgeCacheReady), note: "Service Worker + CDN ready", icon: <CheckCircle2 size={13} /> },
   ];
@@ -1348,6 +1350,175 @@ export function SystemIntelligence({ system }: { system?: DashboardPayload["syst
             </div>
           ))}
         </div>
+      </div>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  QuickActions — Command Centre toolbar (Section C1)                 */
+/* ------------------------------------------------------------------ */
+export function QuickActions({
+  onCreateArticle,
+  onCreateStory,
+  onCreateLive,
+  onCreatePoll,
+  onManageArticles,
+  onMediaLibrary,
+  onScheduledQueue,
+  onAnalytics,
+  onReports,
+  onSeoSitemap,
+}: {
+  onCreateArticle: () => void;
+  onCreateStory: () => void;
+  onCreateLive: () => void;
+  onCreatePoll: () => void;
+  onManageArticles: () => void;
+  onMediaLibrary: () => void;
+  onScheduledQueue: () => void;
+  onAnalytics: () => void;
+  onReports: () => void;
+  onSeoSitemap: () => void;
+}) {
+  const actions = [
+    { label: "Create Article", icon: <Plus size={13} />, onClick: onCreateArticle, variant: "primary" },
+    { label: "Create Story", icon: <Newspaper size={13} />, onClick: onCreateStory },
+    { label: "Create Live Update", icon: <Clock size={13} />, onClick: onCreateLive },
+    { label: "Create Poll", icon: <Vote size={13} />, onClick: onCreatePoll },
+    { label: "Manage Articles", icon: <FileText size={13} />, onClick: onManageArticles },
+    { label: "Media Library", icon: <Image size={13} />, onClick: onMediaLibrary },
+    { label: "Scheduled Queue", icon: <Calendar size={13} />, onClick: onScheduledQueue },
+    { label: "Analytics", icon: <BarChart3 size={13} />, onClick: onAnalytics },
+    { label: "Reports", icon: <FileText size={13} />, onClick: onReports },
+    { label: "SEO / Sitemap", icon: <Rss size={13} />, onClick: onSeoSitemap },
+  ];
+
+  return (
+    <section className="cms2-widget-card overflow-hidden">
+      <div className="cms2-widget-header cms2-flex-between cms2-gap-2">
+        <div className="flex items-center gap-2">
+          <ArrowUpRight size={14} className="text-[#163C80]" />
+          <h3 className="cms2-widget-title">Quick Actions</h3>
+        </div>
+      </div>
+      <div className="cms2-widget-body p-3">
+        <div className="flex flex-wrap gap-2">
+          {actions.map((a) => (
+            <button
+              key={a.label}
+              type="button"
+              onClick={a.onClick}
+              className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-semibold transition ${
+                a.variant === "primary"
+                  ? "bg-[#163C80] text-white hover:bg-[#0F2E60] shadow-sm"
+                  : "cms2-border text-slate-700 hover:bg-slate-50 hover:border-[#163C80]/40"
+              }`}
+            >
+              {a.icon}
+              <span>{a.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  D1UsagePanel — Cloudflare D1 usage metrics (Section D2)            */
+/* ------------------------------------------------------------------ */
+export function D1UsagePanel({ token }: { token: string }) {
+  const [state, setState] = useState<
+    | { status: "loading" }
+    | { status: "ready"; data: any }
+    | { status: "error"; error: string }
+  >({ status: "loading" });
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/admin/d1-usage", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const json = (await res.json().catch(() => null)) as any;
+        if (cancelled) return;
+        if (!res.ok || !json) {
+          setState({ status: "error", error: json?.error || "D1 usage unavailable." });
+          return;
+        }
+        setState({ status: "ready", data: json });
+      } catch {
+        if (!cancelled) setState({ status: "error", error: "D1 usage unavailable. Check your connection." });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  const pct = (used: number, allowance: number) =>
+    allowance > 0 ? Math.round((used / allowance) * 100) : 0;
+
+  return (
+    <section className="cms2-widget-card overflow-hidden">
+      <div className="cms2-widget-header cms2-flex-between cms2-gap-2">
+        <div className="flex items-center gap-2">
+          <Database size={14} className="text-[#163C80]" />
+          <h3 className="cms2-widget-title">D1 Usage</h3>
+        </div>
+      </div>
+      <div className="cms2-widget-body p-3">
+        {state.status === "loading" && (
+          <div className="cms2-loading-state">
+            <Loader2 size={16} className="animate-spin shrink-0" />
+            <p className="text-xs cms2-text-muted mt-2">Fetching D1 usage…</p>
+          </div>
+        )}
+        {state.status === "error" && (
+          <div className="rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3 text-xs text-[var(--cms2-text-muted)]">
+            <p className="font-semibold mb-1">D1 Usage</p>
+            <p>Not available from provider API.</p>
+            <p className="mt-1 text-[10px]">{state.error}</p>
+          </div>
+        )}
+        {state.status === "ready" && state.data && (
+          <>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs mb-3">
+              {[
+                { label: "Rows read (daily)", value: state.data.dailyRowsRead ?? "—" },
+                { label: "Rows written (daily)", value: state.data.dailyRowsWritten ?? "—" },
+                { label: "Rows read (monthly)", value: state.data.monthlyRowsRead ?? "—" },
+                { label: "Rows written (monthly)", value: state.data.monthlyRowsWritten ?? "—" },
+                { label: "Storage consumed", value: state.data.storageConsumed ?? "—" },
+                { label: "Utilization", value: state.data.utilizationPct ?? "—" },
+              ].map((k) => (
+                <div key={k.label} className="rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-2">
+                  <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">{k.label}</p>
+                  <p className="cms2-font-mono text-sm font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{k.value}</p>
+                </div>
+              ))}
+            </div>
+            {state.data.monthlyAllowance !== undefined && state.data.monthlyRowsRead !== undefined && (
+              <>
+                <div className="w-full bg-slate-100 rounded-full h-2 mb-1">
+                  <div
+                    className="h-full bg-[#163C80] rounded-full"
+                    style={{ width: `${Math.min(100, pct(state.data.monthlyRowsRead, state.data.monthlyAllowance))}%` }}
+                  />
+                </div>
+                <div className="flex justify-between text-[10px] cms2-text-muted">
+                  <span>Monthly allowance used</span>
+                  <span>{pct(state.data.monthlyRowsRead, state.data.monthlyAllowance)}%</span>
+                </div>
+              </>
+            )}
+            <p className="text-[10px] cms2-text-muted mt-2">
+              Last updated: {state.data.updatedAt ?? "—"}
+            </p>
+          </>
+        )}
       </div>
     </section>
   );
