@@ -145,9 +145,8 @@ function ensureAnalyticsAndAdScripts(canonicalPath: string, globalSeo?: SeoSetti
   const isValidPub =
     /^ca-pub-\d{10,20}$/.test(normalizedPub) && normalizedPub !== "ca-pub-0000000000000000";
 
-  if (isValidPub) {
-    upsertMeta("name", "google-adsense-account", normalizedPub);
-  }
+  // AdSense NOT approved — do not write google-adsense-account meta tag.
+  // AdSense script is not loaded; meta tag would represent AdSense as active.
 
   // 3. Adcash AutoTag (zoneId: 3dnftklhom) — strictly blocked on /kids, /admin, and Pro users
   if (!isAdRestrictedRoute && DEFAULT_ADCASH_ZONE_ID) {

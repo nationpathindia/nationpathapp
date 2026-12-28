@@ -10,6 +10,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { calculateVedicChart, getIstDateKey, buildDailyRashifalStoreRecords } from "./astrologyEngine";
 import { reconcileCampaignSchedules } from "./adEngine";
+import { calculateReadingTime } from "../shared/utils/readingTime";
 import {
   checkHeadlineDuplicateWithAI,
   enhanceArticleWithAI,
@@ -1927,7 +1928,7 @@ async function dispatchStoreApi(ctx: Ctx): Promise<Response | null> {
       })(),
       scheduledAt: parsed.data.scheduledAt || undefined, createdAt: new Date().toISOString(),
       dateModified: new Date().toISOString(),
-      readingTime: Math.max(2, Math.ceil(parsed.data.content.replace(/<[^>]+>/g, " ").split(/\s+/).length / 180)),
+      readingTime: calculateReadingTime(parsed.data.content),
       views: 1, likes: 0, shares: 0, insightful: 0, important: 0, surprising: 0, concerning: 0,
       shortBrief: parsed.data.shortBrief, background: parsed.data.background,
       whyItMatters: parsed.data.whyItMatters, whatsNext: parsed.data.whatsNext,
@@ -2033,7 +2034,7 @@ async function dispatchStoreApi(ctx: Ctx): Promise<Response | null> {
     if (translations) article.translations = { ...(article.translations || {}), ...translations };
     if (content) {
       article.content = sanitizeHtml(content);
-      article.readingTime = Math.max(2, Math.ceil(content.replace(/<[^>]+>/g, " ").split(/\s+/).length / 180));
+      article.readingTime = calculateReadingTime(content);
     }
     if (categoryId) {
       const cat = store.categories.find((c) => c.id === categoryId);
@@ -4346,7 +4347,7 @@ async function dispatchStoreApi(ctx: Ctx): Promise<Response | null> {
       featured: false, isEditorial: false, isAstrology: false, isEditorsPick: false, isPremium: false,
       isDeleted: false, homepagePriority: 40, breakingPriority: 0, status: "draft",
       publishedAt: new Date().toISOString(), createdAt: new Date().toISOString(),
-      readingTime: Math.max(2, Math.ceil(draft.content.replace(/<[^>]+>/g, " ").split(/\s+/).length / 180)),
+      readingTime: calculateReadingTime(draft.content),
       views: 0, likes: 0, shares: 0, insightful: 0, important: 0, surprising: 0, concerning: 0,
       shortBrief: draft.shortBrief, whyItMatters: draft.whyItMatters, keyHighlights: draft.keyHighlights,
       keyTakeaways: draft.keyTakeaways,

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { Article, ElectionParty, ElectionRecord, ElectionResultRow, IngestedFeedItem, NewsSource } from "../shared/types";
+import { calculateReadingTime } from "../shared/utils/readingTime";
 
 export function isSafePublicHttpUrl(raw: string): boolean {
   try {
@@ -511,7 +512,7 @@ export function buildWireDraftArticle(
     publishedAt: now,
     createdAt: now,
     dateModified: now,
-    readingTime: Math.max(2, Math.ceil(plainContent.split(/\s+/).filter(Boolean).length / 180)),
+    readingTime: calculateReadingTime(plainContent),
     views: 1,
     likes: 0,
     shares: 0,

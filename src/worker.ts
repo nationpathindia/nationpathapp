@@ -35,10 +35,57 @@ import {
   incrementArticleCounterRpc,
   syncElectionImportBatchesToSupabase,
 } from "./server/supabaseSync";
-import { newEventId, recordAnalyticsEventBestEffort, recordEventFromRequest, isBotUA } from "./server/analyticsEvents";
+import { newEventId, recordAnalyticsEventBestEffort, recordEventFromRequest, isBotUA, identityFromHeaders, hashVisitorIdentifiers, deviceClassFromUA, referrerHostFromHeader, shouldCaptureEvent, isUuid } from "./server/analyticsEvents";
+import { istDateKey } from "./server/analyticsReporting";
+import { AnalyticsRepository } from "./server/d1/repositories/analytics";
 import { recordArticleViewOnce } from "./server/articleViewCounting";
 import { mergeFreshArticleViews } from "./shared/articleView";
 let lastAnalyticsPurgeAt = 0;
+
+function d1AnalyticsActive(env: CloudflareEnv): boolean {
+  return Boolean(env.DB && (env.DB_BACKEND === "d1" || env.USE_D1_LOCAL === "1"));
+}
+
+async function recordAnalyticsEventD1(env: CloudflareEnv, headers: Headers, evt: {
+  event_name: string;
+  module: string;
+  entity_type?: string | null;
+  entity_id?: string | null;
+  path?: string | null;
+  properties?: Record<string, unknown>;
+  event_id?: string;
+  occurred_at?: string;
+}): Promise<void> {
+  if (!env.DB) return;
+  try {
+    const identity = identityFromHeaders(headers);
+    if (!shouldCaptureEvent(identity.ua)) return;
+    const secret = env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET;
+    const nowMs = Date.now();
+    const { visitorHash, visitorHashDay } = hashVisitorIdentifiers(identity.ip, identity.ua, secret, nowMs);
+    const occurredAt = evt.occurred_at && !Number.isNaN(Date.parse(evt.occurred_at)) ? evt.occurred_at : new Date(nowMs).toISOString();
+    const repo = new AnalyticsRepository(env.DB);
+    await repo.recordEvent({
+      id: newEventId(),
+      event_id: evt.event_id && isUuid(evt.event_id) ? evt.event_id : newEventId(),
+      event_name: evt.event_name,
+      module: evt.module,
+      entity_type: evt.entity_type ?? null,
+      entity_id: evt.entity_id ?? null,
+      visitor_hash: visitorHash,
+      visitor_hash_day: visitorHashDay,
+      referrer_host: referrerHostFromHeader(identity.referrer),
+      device_class: deviceClassFromUA(identity.ua),
+      path: evt.path ?? null,
+      properties: evt.properties ?? {},
+      stat_date_ist: istDateKey(Date.parse(occurredAt)),
+      occurred_at: occurredAt,
+      ingested_at: new Date(nowMs).toISOString(),
+    });
+  } catch {
+    // non-blocking
+  }
+}
 import { buildWireDraftArticle, runRssDraftGeneration, sanitizeWireHtml, syncElectionFromFeed, syncRssSources } from "./server/rssAndElectionSync";
 import { applyIngestionToElection, createIngestionBatch, type IngestionBatch, type IngestionSource } from "./server/electionIngestion";
 import { generateArticleDraftFromWireWithKey } from "./server/geminiService";
@@ -989,40 +1036,6 @@ async function handleArticleShareShell(
   base: string
 ): Promise<Response | null> {
   if (!env.ASSETS?.fetch) return null;
-  const supabase = createEdgeSupabase(env);
-  if (!supabase) return null;
-
-  const candidates = [parsed.slug];
-  const lower = parsed.slug.toLowerCase();
-  if (lower !== parsed.slug) candidates.push(lower);
-
-  let article: Article | null = null;
-  for (const s of candidates) {
-    article = await fetchEdgeArticleBySlug(supabase, s, [], [], EDGE_ARTICLE_SHARE_COLUMNS);
-    if (article) break;
-  }
-  if (!article) {
-    for (const s of candidates) {
-      const anyStatus = await fetchEdgeArticleBySlugAnyStatus(supabase, s, [], [], EDGE_ARTICLE_SHARE_COLUMNS);
-      if (anyStatus && isPublicArticleVisible(anyStatus)) {
-        article = anyStatus;
-        break;
-      }
-    }
-  }
-  if (!article) return null;
-
-  let shellText = "";
-  try {
-    const shellResp = await env.ASSETS.fetch(new Request(new URL("/index.html", request.url)));
-    if (!shellResp.ok) return null;
-    shellText = await shellResp.text();
-  } catch {
-    return null;
-  }
-  if (!shellText || !/<\/head>/i.test(shellText)) return null;
-
-  if (!env.ASSETS?.fetch) return null;
   const useD1 = Boolean(env.DB && (env.DB_BACKEND === "d1" || env.USE_D1_LOCAL === "1"));
   const candidates = [parsed.slug];
   const lower = parsed.slug.toLowerCase();
@@ -1160,7 +1173,7 @@ async function fetchD1ArticleForShare(db: D1Database, slug: string): Promise<Art
     `SELECT a.id, a.legacy_mongo_id, a.title, a.slug, a.content, a.excerpt, a.category_id,
      a.subcategory_id, a.author_id, a.primary_image, a.primary_image_alt, a.image_credit,
      a.images, a.video_url, a.language, a.author_name, a.no_index, a.canonical_url,
-     a.published_at, a.date_modified, a.scheduled_at, a.status, a.is_deleted,
+     a.published_at, a.scheduled_at, a.status, a.is_deleted,
      a.tags, a.seo_keywords, a.faq_items, a.reading_time, a.meta_title, a.meta_description,
      a.breaking, a.flash, a.featured, a.is_editorial, a.is_astrology, a.is_deleted, a.is_premium,
      a.homepage_priority, a.breaking_priority, a.short_brief, a.background, a.why_it_matters,
@@ -1172,9 +1185,8 @@ async function fetchD1ArticleForShare(db: D1Database, slug: string): Promise<Art
      FROM articles a
      LEFT JOIN categories c ON c.id = a.category_id
      LEFT JOIN subcategories sc ON sc.id = a.subcategory_id
-     WHERE a.slug = ? LIMIT 1`,
-    [slug]
-  ).all<any>();
+     WHERE a.slug = ? LIMIT 1`
+  ).bind(slug).all<any>();
   const row = (results || [])[0];
   if (!row || !isD1ArticlePublic(row, Date.now())) return null;
   return d1RowToArticle(row);
@@ -1207,9 +1219,8 @@ async function handleLegacyRedirect(
      c.slug AS category_slug, c.name AS category_name
      FROM articles a
      LEFT JOIN categories c ON c.id = a.category_id
-     WHERE a.slug = ? LIMIT 1`,
-    [cand.slug]
-  ).all<any>();
+WHERE a.slug = ? LIMIT 1`
+  ).bind(cand.slug).all<any>();
   const row = (results || [])[0];
   if (!row || !isD1ArticlePublic(row, nowMs)) return null;
   const catSlug = row.category_slug || (row.category_id ? `cat-${row.category_id}` : cand.rawCategory.toLowerCase());
@@ -1729,7 +1740,16 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
     if (!opt) return json({ error: "Poll option not found." }, 404, 0);
     opt.votes += 1;
     poll.totalVotes += 1;
-    if (state.supabase) {
+    if (d1AnalyticsActive(env)) {
+      void recordAnalyticsEventD1(env, request.headers, {
+        event_name: "poll_vote",
+        module: "polls",
+        entity_type: "poll",
+        entity_id: pollId,
+        path: `/api/polls/${pollId}/vote`,
+        properties: { optionId },
+      }).catch(() => {});
+    } else if (state.supabase) {
       void recordEventFromRequest(state.supabase, request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, {
         event_name: "poll_vote",
         module: "polls",
@@ -1868,7 +1888,11 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
           // best-effort persistence
         }
       }
-      void recordEventFromRequest(supabase, request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, { event_name: "comment_create", module: "comments", entity_type: "article", entity_id: articleId, path: "/api/news/articles/" + articleId + "/comments", properties: { status: comment.status } }).catch(() => {});
+      if (d1AnalyticsActive(env)) {
+        void recordAnalyticsEventD1(env, request.headers, { event_name: "comment_create", module: "comments", entity_type: "article", entity_id: articleId, path: "/api/news/articles/" + articleId + "/comments", properties: { status: comment.status } }).catch(() => {});
+      } else {
+        void recordEventFromRequest(supabase, request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, { event_name: "comment_create", module: "comments", entity_type: "article", entity_id: articleId, path: "/api/news/articles/" + articleId + "/comments", properties: { status: comment.status } }).catch(() => {});
+      }
       return json(
         {
           comment,
@@ -1915,14 +1939,25 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
           // non-blocking
         }
       }
-      void recordEventFromRequest(state.supabase, request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, {
-        event_name: "article_reaction",
-        module: "articles",
-        entity_type: "article",
-        entity_id: article.slug,
-        path: `/news/${article.slug}`,
-        properties: { reaction: key },
-      }).catch(() => {});
+      if (d1AnalyticsActive(env)) {
+        void recordAnalyticsEventD1(env, request.headers, {
+          event_name: "article_reaction",
+          module: "articles",
+          entity_type: "article",
+          entity_id: article.slug,
+          path: `/news/${article.slug}`,
+          properties: { reaction: key },
+        }).catch(() => {});
+      } else {
+        void recordEventFromRequest(state.supabase, request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, {
+          event_name: "article_reaction",
+          module: "articles",
+          entity_type: "article",
+          entity_id: article.slug,
+          path: `/news/${article.slug}`,
+          properties: { reaction: key },
+        }).catch(() => {});
+      }
     }
     return json({ article }, 200, 0);
   }
@@ -2543,7 +2578,11 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
       longitude: Number.isFinite(lng) ? lng : 77.209,
       timezoneOffset: Number.isFinite(tz) ? tz : 5.5,
     });
-    void recordEventFromRequest(createEdgeSupabase(env), request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, { event_name: "astro_panchang_lookup", module: "astro", entity_type: "panchang_lookup", entity_id: date, path: "/api/astrology/panchang", properties: { source: "get" } }, env.MAINTENANCE_MODE === "true").catch(() => {});
+    if (d1AnalyticsActive(env)) {
+      void recordAnalyticsEventD1(env, request.headers, { event_name: "astro_panchang_lookup", module: "astro", entity_type: "panchang_lookup", entity_id: date, path: "/api/astrology/panchang", properties: { source: "get" } }).catch(() => {});
+    } else {
+      void recordEventFromRequest(createEdgeSupabase(env), request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, { event_name: "astro_panchang_lookup", module: "astro", entity_type: "panchang_lookup", entity_id: date, path: "/api/astrology/panchang", properties: { source: "get" } }, env.MAINTENANCE_MODE === "true").catch(() => {});
+    }
     return json({ panchang }, 200, 60);
   }
 
@@ -2565,7 +2604,11 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
       longitude: typeof body.longitude === "number" ? body.longitude : 77.209,
       timezoneOffset: typeof body.timezoneOffset === "number" ? body.timezoneOffset : 5.5,
     });
-    void recordEventFromRequest(createEdgeSupabase(env), request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, { event_name: "astro_panchang_lookup", module: "astro", entity_type: "panchang_lookup", entity_id: body.date, path: "/api/astrology/panchang", properties: { source: "post" } }).catch(() => {});
+    if (d1AnalyticsActive(env)) {
+      void recordAnalyticsEventD1(env, request.headers, { event_name: "astro_panchang_lookup", module: "astro", entity_type: "panchang_lookup", entity_id: body.date, path: "/api/astrology/panchang", properties: { source: "post" } }).catch(() => {});
+    } else {
+      void recordEventFromRequest(createEdgeSupabase(env), request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, { event_name: "astro_panchang_lookup", module: "astro", entity_type: "panchang_lookup", entity_id: body.date, path: "/api/astrology/panchang", properties: { source: "post" } }).catch(() => {});
+    }
     return json({ panchang }, 200, 0);
   }
 
@@ -2590,7 +2633,11 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
     });
     chart.lockedByQuota = true;
     chart.isPreview = true;
-    void recordEventFromRequest(createEdgeSupabase(env), request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, { event_name: "astro_preview", module: "astro", entity_type: "preview", entity_id: null, path: "/api/astrology/preview", properties: { lockedByQuota: true } }).catch(() => {});
+    if (d1AnalyticsActive(env)) {
+      void recordAnalyticsEventD1(env, request.headers, { event_name: "astro_preview", module: "astro", entity_type: "preview", entity_id: null, path: "/api/astrology/preview", properties: { lockedByQuota: true } }).catch(() => {});
+    } else {
+      void recordEventFromRequest(createEdgeSupabase(env), request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, { event_name: "astro_preview", module: "astro", entity_type: "preview", entity_id: null, path: "/api/astrology/preview", properties: { lockedByQuota: true } }).catch(() => {});
+    }
     return json({ chart }, 200, 0);
   }
 
@@ -2622,7 +2669,11 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
       { ...body.boy, timezoneOffset: body.boy.timezoneOffset ?? 5.5 },
       { ...body.girl, timezoneOffset: body.girl.timezoneOffset ?? 5.5 }
     );
-    void recordEventFromRequest(createEdgeSupabase(env), request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, { event_name: "astro_match", module: "astro", entity_type: "match", entity_id: null, path: "/api/astrology/match", properties: {} }).catch(() => {});
+    if (d1AnalyticsActive(env)) {
+      void recordAnalyticsEventD1(env, request.headers, { event_name: "astro_match", module: "astro", entity_type: "match", entity_id: null, path: "/api/astrology/match", properties: {} }).catch(() => {});
+    } else {
+      void recordEventFromRequest(createEdgeSupabase(env), request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, { event_name: "astro_match", module: "astro", entity_type: "match", entity_id: null, path: "/api/astrology/match", properties: {} }).catch(() => {});
+    }
     return json({ match }, 200, 0);
   }
 
@@ -2634,7 +2685,11 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
     const date = rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : undefined;
     const state = await loadEdgeStateRoute(env, "horoscope", PROJECTED_FIELD_SETS.horoscope);
     const horoscopes = calculateAllHoroscopes(period, date, state.horoscopesBySign as Record<string, any> | undefined);
-    void recordEventFromRequest(createEdgeSupabase(env), request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, { event_name: "astro_horoscope_view", module: "astro", entity_type: "horoscope_view", entity_id: period, path: "/api/astrology/horoscope", properties: { period } }, env.MAINTENANCE_MODE === "true").catch(() => {});
+    if (d1AnalyticsActive(env)) {
+      void recordAnalyticsEventD1(env, request.headers, { event_name: "astro_horoscope_view", module: "astro", entity_type: "horoscope_view", entity_id: period, path: "/api/astrology/horoscope", properties: { period } }).catch(() => {});
+    } else {
+      void recordEventFromRequest(createEdgeSupabase(env), request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, { event_name: "astro_horoscope_view", module: "astro", entity_type: "horoscope_view", entity_id: period, path: "/api/astrology/horoscope", properties: { period } }, env.MAINTENANCE_MODE === "true").catch(() => {});
+    }
     return json({ period, horoscopes }, 200, 60);
   }
 
@@ -2735,7 +2790,11 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
     const correctCount = feedback.filter((f) => f.correct).length;
     const scorePercent = totalQuestions > 0 ? Math.round((correctCount / totalQuestions) * 100) : 0;
 
-    void recordEventFromRequest(supabase, request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, { event_name: "kids_quiz_submit", module: "kids", entity_type: "kids_lesson", entity_id: String(row.id), path: "/api/kids/quiz-submit", properties: { scorePercent, totalQuestions, correctCount } }).catch(() => {});
+    if (d1AnalyticsActive(env)) {
+      void recordAnalyticsEventD1(env, request.headers, { event_name: "kids_quiz_submit", module: "kids", entity_type: "kids_lesson", entity_id: String(row.id), path: "/api/kids/quiz-submit", properties: { scorePercent, totalQuestions, correctCount } }).catch(() => {});
+    } else {
+      void recordEventFromRequest(supabase, request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, { event_name: "kids_quiz_submit", module: "kids", entity_type: "kids_lesson", entity_id: String(row.id), path: "/api/kids/quiz-submit", properties: { scorePercent, totalQuestions, correctCount } }).catch(() => {});
+    }
     let persisted = false;
     try {
       const { error: subErr } = await supabase.from("kids_quiz_submissions").insert({
@@ -2778,7 +2837,10 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
     if (supabase) {
       try {
         await supabase.from("newsletter_subscribers").upsert({ email }, { onConflict: "email" });
-        void recordEventFromRequest(supabase, request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, {
+        if (d1AnalyticsActive(env)) {
+          void recordAnalyticsEventD1(env, request.headers, { event_name: "newsletter_signup", module: "newsletter", entity_type: "newsletter", entity_id: "daily_briefing", path: "/api/newsletter/subscribe", properties: {} }).catch(() => {});
+        } else if (supabase) {
+          void recordEventFromRequest(supabase, request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, {
           event_name: "newsletter_signup",
           module: "newsletter",
           entity_type: "newsletter",
@@ -2786,6 +2848,7 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
           path: "/api/newsletter/subscribe",
           properties: {},
         }).catch(() => {});
+        }
       } catch {
         // non-blocking
       }
@@ -2808,7 +2871,11 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
       return json({ error: "Please fill in valid name, email, and message (min 8 chars)." }, 400, 0);
     }
     if (body?.type === "grievance") {
-      void recordEventFromRequest(createEdgeSupabase(env), request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, { event_name: "grievance_submit", module: "grievances", entity_type: "contact_message", entity_id: null, path: "/api/contact", properties: { type: "grievance" } }).catch(() => {});
+      if (d1AnalyticsActive(env)) {
+        void recordAnalyticsEventD1(env, request.headers, { event_name: "grievance_submit", module: "grievances", entity_type: "contact_message", entity_id: null, path: "/api/contact", properties: { type: "grievance" } }).catch(() => {});
+      } else {
+        void recordEventFromRequest(createEdgeSupabase(env), request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, { event_name: "grievance_submit", module: "grievances", entity_type: "contact_message", entity_id: null, path: "/api/contact", properties: { type: "grievance" } }).catch(() => {});
+      }
     }
     return json(
       {
@@ -2855,7 +2922,11 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
     if (!body?.token || body.token.length < 12) {
       return json({ error: "Valid push token required." }, 400, 0);
     }
-    void recordEventFromRequest(createEdgeSupabase(env), request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, { event_name: "notification_token_register", module: "notifications", entity_type: "push_subscription", entity_id: null, path: "/api/notifications/register-token", properties: {} }).catch(() => {});
+    if (d1AnalyticsActive(env)) {
+      void recordAnalyticsEventD1(env, request.headers, { event_name: "notification_token_register", module: "notifications", entity_type: "push_subscription", entity_id: null, path: "/api/notifications/register-token", properties: {} }).catch(() => {});
+    } else {
+      void recordEventFromRequest(createEdgeSupabase(env), request.headers, env.ANALYTICS_HASH_SECRET || env.SESSION_SECRET, { event_name: "notification_token_register", module: "notifications", entity_type: "push_subscription", entity_id: null, path: "/api/notifications/register-token", properties: {} }).catch(() => {});
+    }
     return json({ success: true, subscriberCount: 1 }, 200, 0);
   }
 
@@ -3754,9 +3825,9 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
            AND (a.scheduled_at IS NULL OR a.scheduled_at <= ?)
            AND a.published_at <= ?
          ORDER BY a.published_at DESC
-         LIMIT 2000`,
-        [nowIso, nowIso]
-      ).all<Array<{ slug: string; published_at: string | null; category_slug: string | null }>>();
+LIMIT 2000`,
+         [nowIso, nowIso]
+       ).bind(nowIso, nowIso).all<Array<{ slug: string; published_at: string | null; category_slug: string | null }>>();
       return (results || [])
         .filter((r) => Boolean(r && r.slug))
         .map((r) => ({ slug: r.slug, catSlug: r.category_slug || "national", publishedAt: d1PublishedAt(r.published_at) }));
@@ -3776,9 +3847,9 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
            AND a.published_at >= ?
            AND a.published_at <= ?
          ORDER BY a.published_at DESC
-         LIMIT 250`,
-        [nowIso, twoDaysAgoIso, nowIso]
-      ).all<Array<{ slug: string; title: string; language: string | null; published_at: string | null; category_slug: string | null }>>();
+LIMIT 250`,
+         [nowIso, twoDaysAgoIso, nowIso]
+       ).bind(nowIso, twoDaysAgoIso, nowIso).all<Array<{ slug: string; title: string; language: string | null; published_at: string | null; category_slug: string | null }>>();
       return (results || [])
         .filter((r) => Boolean(r && r.slug))
         .map((r) => ({ slug: r.slug, catSlug: r.category_slug || "national", publishedAt: d1PublishedAt(r.published_at), title: r.title || "", language: r.language || "en" }));

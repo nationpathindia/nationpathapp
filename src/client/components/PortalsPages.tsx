@@ -29,6 +29,7 @@ import {
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import { AD_SECTION_LABELS, invalidateAdCache } from "./AdSlotRenderer";
+import { getArticleReadingTime } from "../utils/readingTime";
 import type {
   AdCampaignRecord,
   AdCreativeRecord,
@@ -258,7 +259,9 @@ export function ReaderDashboardPage() {
                       </div>
                     </button>
                     <div className="px-4 py-2.5 border-t border-[#E7DFD2] flex items-center justify-between text-xs">
-                      <span className="text-[#5f6368]">{art.readingTime} min read</span>
+                      {getArticleReadingTime(art) > 0 && (
+  <span className="text-[#5f6368]">{getArticleReadingTime(art)} min read</span>
+)}
                       <button
                         type="button"
                         onClick={() => toggleBookmark(art.id)}

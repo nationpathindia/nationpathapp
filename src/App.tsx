@@ -6,6 +6,7 @@ import React, { Suspense, lazy, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { AppProvider, useApp } from "./client/context/AppContext";
 import { BreakingTickerBar, Footer, Header } from "./client/components/Layout";
+import { NpErrorState } from "./client/components/NpErrorState";
 import {
   AstroFooter,
   AstroHeader,
@@ -158,29 +159,12 @@ import type { AdSectionKey } from "./shared/types";
 function NotFoundPage({ path }: { path: string }) {
   const { navigate } = useApp();
   return (
-    <main className="news-container py-20 text-center space-y-5 max-w-2xl mx-auto">
-      <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#EA661B]">404 · Page Not Found</p>
-      <h1 className="news-display">We could not locate this dispatch</h1>
-      <p className="text-sm text-[#5f6368]">
-        The URL <code className="font-mono text-xs bg-[#FAF7F1] px-2 py-1 rounded border border-[#E7DFD2]">{path}</code> may have been archived, unpublished, or moved.
-      </p>
-      <div className="flex flex-wrap justify-center gap-3 pt-2">
-        <button
-          type="button"
-          onClick={() => navigate("/")}
-          className="px-5 py-2.5 rounded-lg bg-[#163C80] text-white text-sm font-semibold hover:bg-[#234E9A]"
-        >
-          Return to Front Page
-        </button>
-        <button
-          type="button"
-          onClick={() => navigate("/live")}
-          className="px-5 py-2.5 rounded-lg border border-[#E7DFD2] bg-white text-sm font-semibold text-[#111111] hover:border-[#163C80]"
-        >
-          Open Live Center
-        </button>
-      </div>
-    </main>
+    <NpErrorState
+      type="not_found"
+      path={path}
+      onHome={() => navigate("/")}
+      className="min-h-[60vh] flex flex-col items-center justify-center"
+    />
   );
 }
 
@@ -531,7 +515,9 @@ function AppShell() {
         </Suspense>
       </motion.div>
       {!isIndependentPortal && <MonetagZoneLoader />}
-      {!isIndependentPortal && <AdsterraSocialBar />}
+      {/* AdsterraSocialBar disabled per advertising policy: floating third-party
+          widget that self-places via script injection and may cover content. */}
+      {/* {!isIndependentPortal && <AdsterraSocialBar />} */}
       {isAstroPortal ? <AstroFooter /> : isKidsPortal ? <KidsFooter /> : isIndependentPortal ? null : <Footer />}
       {stickyCtx.showSticky && !isIndependentPortal && (
         <MobileStickyAdBar

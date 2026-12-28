@@ -5,16 +5,22 @@ import {
   ArrowUpRight,
   BarChart3,
   CheckCircle2,
-  CloudUpload,
   Clock,
   Database,
+  Edit2,
   Eye,
+  FileText,
+  Image,
   Loader2,
   Newspaper,
+  Plus,
   Radio,
+  RefreshCw,
   Scale,
   ShieldCheck,
   Sparkles,
+  Trash2,
+  TrendingUp,
   Users,
   Vote,
 } from "lucide-react";
@@ -216,7 +222,7 @@ function emptyWidget(title: string, desc: string, icon: React.ReactNode) {
 }
 
 /* ------------------------------------------------------------------ */
-/*  TrafficChart — line / area chart                                  */
+/*  TrafficChart — line / area chart with axes and tooltips           */
 /* ------------------------------------------------------------------ */
 export function TrafficChart({
   data,
@@ -227,26 +233,41 @@ export function TrafficChart({
   data90: Array<{ label: string; views: number }>;
   lifetimeData: Array<{ label: string; views: number }>;
 }) {
-  const [range, setRange] = useState<"24h" | "7d" | "90d" | "lifetime">("24h");
-  const rawSeries = range === "90d" ? data90 : range === "lifetime" ? lifetimeData : data;
+  const [range, setRange] = useState<"24h" | "7d" | "30d" | "lifetime">("24h");
+  const [tooltip, setTooltip] = useState<{ label: string; views: number; index: number } | null>(null);
+  const rawSeries = range === "30d" ? data90 : range === "lifetime" ? lifetimeData : data;
   const series = normalizeChartPoints<{ label: string; views: number }>(rawSeries, "views");
+  const maxViews = series.length > 0 ? Math.max(...series.map((d) => d.views)) : 0;
+  const totalViews = series.reduce((s, d) => s + d.views, 0);
+  const avgViews = series.length > 0 ? Math.round(totalViews / series.length) : 0;
+  const peak = series.length > 0 ? series.reduce((a, b) => (b.views > a.views ? b : a)) : null;
+
+  const formatLabel = (label: string, range: string): string => {
+    const d = new Date(label + "T00:00:00Z");
+    if (range === "24h") return d.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: false });
+    if (range === "7d") return d.toLocaleDateString("en-IN", { weekday: "short", day: "2-digit", month: "short" });
+    if (range === "30d") return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
+    return d.toLocaleDateString("en-IN", { year: "numeric", month: "short" });
+  };
+
+  const peakTime = peak ? formatLabel(peak.label, range) : "—";
 
   return (
     <section className="cms2-widget-card">
       <div className="cms2-widget-header cms2-flex-between cms2-gap-2">
         <div>
           <h3 className="cms2-widget-title">Audience Traffic</h3>
-          <p className="text-[11px] cms2-text-muted">Verified article read impressions</p>
+          <p className="text-[11px] cms2-text-muted">Article views · Asia/Kolkata windows · not impressions or events</p>
         </div>
         <div className="cms2-range-toggle">
-          {(["24h", "7d", "90d", "lifetime"] as const).map((r) => (
+          {(["24h", "7d", "30d", "lifetime"] as const).map((r) => (
             <button
               key={r}
               type="button"
               onClick={() => setRange(r)}
               className={`cms2-range-btn ${range === r ? "active" : ""}`}
             >
-              {r === "24h" ? "24 Hours" : r === "7d" ? "7 Days" : r === "90d" ? "90 Days" : "Lifetime"}
+              {r === "24h" ? "24 Hours" : r === "7d" ? "7 Days" : r === "30d" ? "30 Days" : "Lifetime"}
             </button>
           ))}
         </div>
@@ -256,46 +277,93 @@ export function TrafficChart({
           emptyWidget("No traffic data", "No audience traffic recorded for this range yet.", <BarChart3 size={30} />)
         ) : (
           <>
-            <div className="cms2-chart-wrap" role="img" aria-label={`Traffic chart for ${range}`}>
-              <svg width="100%" height="100%" viewBox="0 0 520 260" preserveAspectRatio="none">
+            <div className="cms2-chart-wrap relative" role="img" aria-label={`Traffic chart for ${range}`}>
+              <svg width="100%" height="100%" viewBox="0 0 520 300" preserveAspectRatio="none">
                 <defs>
                   <linearGradient id="traffic-gradient" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stopColor="var(--cms2-primary)" stopOpacity="0.35" />
                     <stop offset="100%" stopColor="var(--cms2-primary)" stopOpacity="0" />
                   </linearGradient>
                 </defs>
+                {/* Y-axis labels */}
+                {series.map((_, i) => {
+                  const y = 252 - (i / Math.max(1, series.length - 1)) * 190;
+                  return (
+                    <g key={`y-${i}`}>
+                      <line x1={46} x2={56} y1={y} y2={y} stroke="var(--cms2-border)" strokeWidth="1" />
+                      <text x={36} y={y + 4} fill="var(--cms2-text-muted)" fontSize="10" textAnchor="end" fontFamily="monospace">
+                        {Math.round((maxViews * (1 - i / Math.max(1, series.length - 1)))).toLocaleString("en-IN")}
+                      </text>
+                    </g>
+                  );
+                })}
+                {/* X-axis labels */}
+                {series.map((d, i) => {
+                  const x = 56 + (i / Math.max(1, series.length - 1)) * 440;
+                  const y = 266;
+                  return (
+                    <g key={`x-${i}`}>
+                      <line x1={x} x2={x} y1={252} y2={256} stroke="var(--cms2-border)" strokeWidth="1" />
+                      <text x={x} y={y + 14} fill="var(--cms2-text-muted)" fontSize="10" textAnchor="middle" fontFamily="monospace">
+                        {formatLabel(d.label, range)}
+                      </text>
+                    </g>
+                  );
+                })}
                 <polyline
                   fill="none"
                   stroke="var(--cms2-primary)"
                   strokeWidth="2"
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  points={series.map((_, i) => `${56 + (i / Math.max(1, series.length - 1)) * 440},${216 - (series[i].views / Math.max(1, Math.max(...series.map((d) => d.views)))) * 170}`).join(" ")}
+                  points={series.map((_, i) => `${56 + (i / Math.max(1, series.length - 1)) * 440},${252 - (series[i].views / Math.max(1, maxViews)) * 190}`).join(" ")}
                 />
                 <path
                   fill="url(#traffic-gradient)"
                   stroke="none"
                   points={[
-                    `56,216`,
-                    ...series.map((d, i) => `${56 + (i / Math.max(1, series.length - 1)) * 440},${216 - (d.views / Math.max(1, Math.max(...series.map((x) => x.views)))) * 170}`),
-                    `496,216`,
+                    `46,252`,
+                    ...series.map((d, i) => `${56 + (i / Math.max(1, series.length - 1)) * 440},${252 - (d.views / Math.max(1, maxViews)) * 190}`),
+                    `496,252`,
                   ].join(" ")}
                 />
-                {series.map((d, i) => (
-                  <circle
-                    key={i}
-                    cx={56 + (i / Math.max(1, series.length - 1)) * 440}
-                    cy={216 - (d.views / Math.max(1, Math.max(...series.map((x) => x.views)))) * 170}
-                    r={3}
-                    fill="var(--cms2-primary)"
-                  />
-                ))}
+                {series.map((d, i) => {
+                  const x = 56 + (i / Math.max(1, series.length - 1)) * 440;
+                  const y = 252 - (d.views / Math.max(1, maxViews)) * 190;
+                  const isActive = tooltip?.index === i;
+                  return (
+                    <g key={i}>
+                      <circle
+                        cx={x}
+                        cy={y}
+                        r={isActive ? 5 : 3}
+                        fill="var(--cms2-primary)"
+                        stroke={isActive ? "white" : "none"}
+                        strokeWidth="2"
+                        onMouseEnter={() => setTooltip({ label: d.label, views: d.views, index: i })}
+                        onMouseLeave={() => setTooltip(null)}
+                        style={{ cursor: "pointer" }}
+                      />
+                      {isActive && (
+                        <g>
+                          <rect x={x - 52} y={y - 42} width={104} height={26} rx="4" fill="var(--cms2-surface)" stroke="var(--cms2-border)" />
+                          <text x={x} y={y - 26} fill="var(--cms2-heading)" fontSize="11" fontFamily="monospace" textAnchor="middle" fontWeight="600">
+                            {d.views.toLocaleString("en-IN")} views
+                          </text>
+                          <text x={x} y={y - 12} fill="var(--cms2-text-muted)" fontSize="9" textAnchor="middle">
+                            {formatLabel(d.label, range)}
+                          </text>
+                        </g>
+                      )}
+                    </g>
+                  );
+                })}
               </svg>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-3 mt-3 text-xs cms2-text-muted">
-              <span>Total: <strong className="cms2-font-mono tabular-nums">{series.reduce((s, d) => s + d.views, 0).toLocaleString("en-IN")}</strong></span>
-              <span>Avg: <strong className="cms2-font-mono tabular-nums">{Math.round(series.reduce((s, d) => s + d.views, 0) / series.length).toLocaleString("en-IN")}</strong></span>
-              <span>Peak: <strong className="cms2-font-mono tabular-nums text-[var(--cms2-primary)]">{Math.max(...series.map((d) => d.views)).toLocaleString("en-IN")}</strong></span>
+              <span>Total: <strong className="cms2-font-mono tabular-nums">{totalViews.toLocaleString("en-IN")}</strong></span>
+              <span>Avg / interval: <strong className="cms2-font-mono tabular-nums">{avgViews.toLocaleString("en-IN")}</strong></span>
+              <span>Peak: <strong className="cms2-font-mono tabular-nums text-[var(--cms2-primary)]">{peak?.views?.toLocaleString("en-IN") ?? 0}</strong> at {peakTime}</span>
             </div>
           </>
         )}
@@ -305,7 +373,7 @@ export function TrafficChart({
 }
 
 /* ------------------------------------------------------------------ */
-/*  PublishingTrend — bar chart                                       */
+/*  PublishingTrend — bar chart with value labels and Y-axis          */
 /* ------------------------------------------------------------------ */
 export function PublishingTrend({
   data,
@@ -319,13 +387,17 @@ export function PublishingTrend({
   const [range, setRange] = useState<"weekly" | "daily" | "lifetime">("weekly");
   const rawSeries = range === "daily" ? dailyData : range === "lifetime" ? lifetimeData : data;
   const series = normalizeChartPoints<{ label: string; count: number }>(rawSeries, "count");
+  const maxVal = series.length > 0 ? Math.max(1, ...series.map((x) => x.count)) : 1;
+  const totalPublished = series.reduce((s, d) => s + d.count, 0);
+  const avgPerPeriod = series.length > 0 ? Math.round(totalPublished / series.length) : 0;
+  const peak = series.length > 0 ? series.reduce((a, b) => (b.count > a.count ? b : a)) : null;
 
   return (
     <section className="cms2-widget-card">
       <div className="cms2-widget-header cms2-flex-between cms2-gap-2">
         <div>
           <h3 className="cms2-widget-title">Publishing Cadence</h3>
-          <p className="text-[11px] cms2-text-muted">Approved dispatches across desks</p>
+          <p className="text-[11px] cms2-text-muted">Approved dispatches per period · IST grouping</p>
         </div>
         <div className="cms2-range-toggle">
           {(["weekly", "daily", "lifetime"] as const).map((r) => (
@@ -345,19 +417,42 @@ export function PublishingTrend({
           emptyWidget("No publishing data", "No publishing activity recorded for this range yet.", <BarChart3 size={30} />)
         ) : (
           <>
-            <div className="cms2-chart-wrap" role="img" aria-label={`Publishing chart for ${range}`}>
-              <svg width="100%" height="100%" viewBox="0 0 520 260" preserveAspectRatio="none">
-                {series.map((d, i) => {
-                  const maxVal = Math.max(1, ...series.map((x) => x.count));
-                  const barW = 34;
-                  const gap = 12;
-                  const x = 44 + i * (barW + gap);
-                  const h = Math.max(6, (d.count / maxVal) * 160);
+            <div className="cms2-chart-wrap relative" role="img" aria-label={`Publishing chart for ${range}`}>
+              <svg width="100%" height="100%" viewBox="0 0 520 300" preserveAspectRatio="none">
+                {/* Y-axis labels */}
+                {[0, Math.round(maxVal / 2), maxVal].forEach !== undefined && [0, Math.round(maxVal / 2), maxVal].map((v, i) => {
+                  const y = 252 - (v / maxVal) * 190;
                   return (
-                    <g key={i}>
+                    <g key={`py-${i}`}>
+                      <line x1={46} x2={56} y1={y} y2={y} stroke="var(--cms2-border)" strokeWidth="1" />
+                      <text x={36} y={y + 4} fill="var(--cms2-text-muted)" fontSize="10" textAnchor="end" fontFamily="monospace">
+                        {v}
+                      </text>
+                    </g>
+                  );
+                })}
+                {/* X-axis labels */}
+                {series.map((d, i) => {
+                  const x = 44 + i * 46;
+                  return (
+                    <g key={`px-${i}`}>
+                      <line x1={x} x2={x} y1={252} y2={256} stroke="var(--cms2-border)" strokeWidth="1" />
+                      <text x={x} y={270} fill="var(--cms2-text-muted)" fontSize="10" textAnchor="middle" fontFamily="monospace">
+                        {d.label.length > 6 ? d.label.slice(0, 6) : d.label}
+                      </text>
+                    </g>
+                  );
+                })}
+                {series.map((d, i) => {
+                  const x = 44 + i * 46;
+                  const barW = 34;
+                  const h = Math.max(6, (d.count / maxVal) * 190);
+                  const y = 252 - h;
+                  return (
+                    <g key={i} style={{ cursor: "pointer" }}>
                       <rect
                         x={x}
-                        y={216 - h}
+                        y={y}
                         width={barW}
                         height={h}
                         fill="var(--cms2-primary)"
@@ -365,15 +460,26 @@ export function PublishingTrend({
                         role="img"
                         aria-label={`${d.label}: ${d.count} articles`}
                       />
+                      <text
+                        x={x + barW / 2}
+                        y={y - 6}
+                        fill="var(--cms2-heading)"
+                        fontSize="10"
+                        fontFamily="monospace"
+                        textAnchor="middle"
+                        fontWeight="700"
+                      >
+                        {d.count}
+                      </text>
                     </g>
                   );
                 })}
               </svg>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-3 mt-3 text-xs cms2-text-muted">
-              <span>Total: <strong className="cms2-font-mono tabular-nums">{series.reduce((s, d) => s + d.count, 0)}</strong></span>
-              <span>Avg: <strong className="cms2-font-mono tabular-nums">{Math.round(series.reduce((s, d) => s + d.count, 0) / series.length)}</strong> / period</span>
-              <span>Peak: <strong className="cms2-font-mono tabular-nums text-[var(--cms2-primary)]">{Math.max(...series.map((d) => d.count))}</strong></span>
+              <span>Total published: <strong className="cms2-font-mono tabular-nums">{totalPublished}</strong></span>
+              <span>Avg / period: <strong className="cms2-font-mono tabular-nums">{avgPerPeriod}</strong></span>
+              <span>Peak: <strong className="cms2-font-mono tabular-nums text-[var(--cms2-primary)]">{peak?.count ?? 0}</strong> on {peak?.label ?? "—"}</span>
             </div>
             <div className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-[11px] cms2-text-muted">
               {series.map((d) => (
@@ -452,9 +558,11 @@ export function CategoryPerformance({
 export function NewsroomPanel({
   latest,
   onSelectPost,
+  onViewAll,
 }: {
   latest: Article[];
   onSelectPost?: (article: Article) => void;
+  onViewAll?: () => void;
 }) {
   const sorted = [...latest]
     .sort((a, b) => new Date(b.publishedAt || 0).getTime() - new Date(a.publishedAt || 0).getTime())
@@ -469,6 +577,15 @@ export function NewsroomPanel({
           <h3 className="cms2-widget-title">Latest Newsroom Dispatches</h3>
           <p className="text-[11px] cms2-text-muted">Real-time queue across desks</p>
         </div>
+        {onViewAll && (
+          <button
+            type="button"
+            onClick={onViewAll}
+            className="text-[11px] font-semibold text-[var(--admin-primary)] hover:underline px-2 py-1"
+          >
+            View all →
+          </button>
+        )}
       </div>
       <div className="cms2-widget-body">
         {sorted.length === 0 ? (
@@ -537,8 +654,22 @@ export function NewsroomPanel({
 /* ------------------------------------------------------------------ */
 /*  ActivityFeed — newsroom activity                                  */
 /* ------------------------------------------------------------------ */
+const ACTIVITY_ICONS: Record<string, React.ReactNode> = {
+  created: <Plus size={12} />,
+  updated: <Edit2 size={12} />,
+  published: <CheckCircle2 size={12} />,
+  scheduled: <Clock size={12} />,
+  media: <Image size={12} />,
+  deleted: <Trash2 size={12} />,
+};
+
+function activityIcon(action: string): React.ReactNode {
+  const key = action.toLowerCase();
+  return ACTIVITY_ICONS[key] ?? <Activity size={12} />;
+}
+
 export function ActivityFeed({ activity }: { activity: ActivityItem[] }) {
-  const items = activity.slice(0, 10);
+  const items = [...activity].slice(0, 10);
 
   return (
     <section className="cms2-widget-card">
@@ -551,19 +682,27 @@ export function ActivityFeed({ activity }: { activity: ActivityItem[] }) {
           emptyWidget("No recent activity", "No newsroom activity recorded yet.", <Activity size={30} />)
         ) : (
           <div className="space-y-3">
-            {items.map((a) => (
-              <div key={a.id} className="text-xs border-b border-[var(--cms2-border)] last:border-0 pb-2.5 last:pb-0 flex items-start gap-2">
-                <div className="w-2 h-2 rounded-full bg-[var(--cms2-primary)] mt-2 shrink-0" />
-                <div className="flex-1 min-w-0">
-                  <p className="text-[var(--cms2-heading)]">
-                    <strong>{a.actor}</strong> {a.action} <span className="text-[var(--cms2-primary)]">{a.target}</span>
-                  </p>
-                  <span className="cms2-font-mono text-[11px] cms2-text-muted">
-                    {new Date(a.timestamp).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })} IST
-                  </span>
+            {items.map((a) => {
+              const ts = safeDate(a.timestamp);
+              const timeStr = ts
+                ? ts.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", day: "2-digit", month: "short" }) + " IST"
+                : "Time unavailable";
+              return (
+                <div key={a.id} className="text-xs border-b border-[var(--cms2-border)] last:border-0 pb-2.5 last:pb-0 flex items-start gap-2">
+                  <div className="w-2 h-2 rounded-full mt-2 shrink-0 flex items-center justify-center" style={{ background: "var(--cms2-primary)" }}>
+                    {activityIcon(a.action)}
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-[var(--cms2-heading)] leading-tight">
+                      <strong className="text-[10px] text-[var(--cms2-text-muted)] uppercase tracking-wider">{a.action}</strong>{" "}
+                      <span className="text-[var(--cms2-heading)] text-xs">{a.actor}</span>{" "}
+                      <span className="text-[var(--cms2-primary)]">{a.target}</span>
+                    </p>
+                    <span className="cms2-font-mono text-[11px] cms2-text-muted">{timeStr}</span>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -759,29 +898,74 @@ export function SystemHealth({ system }: { system?: DashboardPayload["system"] }
 
 /* ------------------------------------------------------------------ */
 /*  Intelligence Center — Command Overview (Section A)                   */
+/*  Header + six KPI cards per the visual reference.                    */
 /* ------------------------------------------------------------------ */
 export function CommandOverview({
   dashboard,
   now,
   tzLabel,
   tz,
+  onRefresh,
 }: {
   dashboard: DashboardPayload;
   now: Date;
   tzLabel: string;
   tz: string;
+  onRefresh?: () => void;
 }) {
-  const { stats } = dashboard;
-  const liveStories = (dashboard.storiesCount ?? 0);
-  const livePolls = (stats.pollsCount ?? 0);
-  const activeEvents = dashboard.liveEventsCount ?? 0;
+  const { stats, charts } = dashboard;
   const pending = stats.pendingArticles ?? 0;
   const scheduled = stats.scheduledArticles ?? 0;
-  const drafts = stats.totalArticles - stats.approvedArticles - pending;
+  const drafts = Math.max(0, stats.totalArticles - stats.approvedArticles - pending);
+  const dailyViews = charts?.dailyViews ?? [];
+  const viewsToday = dailyViews.length > 0 ? dailyViews[dailyViews.length - 1]?.views ?? 0 : 0;
+  const generatedAt = stats.generatedAt ? new Date(stats.generatedAt) : null;
+  const generatedAtIst = generatedAt
+    ? generatedAt.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })
+    : "—";
+
+  const cards = [
+    {
+      label: "Published Today",
+      value: (stats.publishedToday ?? 0).toLocaleString("en-IN"),
+      sub: "Approved + published now (not future-scheduled) · IST day",
+      icon: <CheckCircle2 size={16} />,
+    },
+    {
+      label: "Drafts",
+      value: drafts.toLocaleString("en-IN"),
+      sub: "Total − approved − pending · unpublished work",
+      icon: <FileText size={16} />,
+    },
+    {
+      label: "Total Views",
+      value: stats.totalViews.toLocaleString("en-IN"),
+      sub: "Cumulative article views (all-time) · article.views source",
+      icon: <Eye size={16} />,
+    },
+    {
+      label: "Views Today",
+      value: viewsToday.toLocaleString("en-IN"),
+      sub: "Rollup views for today · Asia/Kolkata window",
+      icon: <TrendingUp size={16} />,
+    },
+    {
+      label: "Scheduled",
+      value: scheduled.toLocaleString("en-IN"),
+      sub: "Approved but scheduled to publish later · overlay only",
+      icon: <Clock size={16} />,
+    },
+    {
+      label: "Pending Review",
+      value: pending.toLocaleString("en-IN"),
+      sub: "Awaiting editorial approval",
+      icon: <Users size={16} />,
+    },
+  ];
 
   return (
-    <div className="space-y-4">
-      {/* Command banner */}
+    <div className="space-y-5">
+      {/* Header */}
       <div className="rounded-2xl bg-gradient-to-r from-[#0B1220] via-[#163C80] to-[#1E3A8A] text-white p-5 sm:p-6 shadow-lg">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="space-y-1.5">
@@ -790,11 +974,23 @@ export function CommandOverview({
               <span className="text-[11px] font-bold uppercase tracking-[0.2em] text-[#E7C978]">Intelligence Center · Central Command</span>
             </div>
             <h2 className="text-xl sm:text-2xl font-bold font-[var(--font-heading)] leading-tight">
-              {tzLabel} · {now.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: tz })}
+              Intelligence Center · {now.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: tz })}
             </h2>
             <p className="text-xs text-white/70 max-w-2xl">
-              Live newsroom operations across articles, Stories, Live coverage and Polls. Metrics computed from the operational store.
+              Live newsroom operations and audience performance. Metrics computed live from production D1.
             </p>
+            <div className="flex items-center gap-3 mt-3">
+              <span className="text-[10px] text-white/60 font-mono">Last updated · {generatedAtIst} IST</span>
+              {onRefresh && (
+                <button
+                  type="button"
+                  onClick={onRefresh}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 border border-white/15 text-xs text-white font-semibold hover:bg-white/20 transition"
+                >
+                  <RefreshCw size={12} className="shrink-0" /> Refresh
+                </button>
+              )}
+            </div>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 flex-shrink-0">
             <div className="rounded-xl bg-white/10 border border-white/15 p-2.5 text-center">
@@ -813,56 +1009,28 @@ export function CommandOverview({
               <p className="text-[10px] uppercase tracking-wider text-white/60 font-bold">Registered / Pro</p>
               <p className="text-lg font-bold tabular-nums">{stats.totalUsers ?? "—"} / {stats.proSubscribers ?? "—"}</p>
             </div>
-            <div className="rounded-xl bg-white/10 border border-white/15 p-2.5 text-center">
-              <p className="text-[10px] uppercase tracking-wider text-white/60 font-bold">Scheduled</p>
-              <p className="text-lg font-bold tabular-nums">{scheduled}</p>
-            </div>
-            <div className="rounded-xl bg-white/10 border border-white/15 p-2.5 text-center">
-              <p className="text-[10px] uppercase tracking-wider text-white/60 font-bold">Stories / Live / Polls</p>
-              <p className="text-lg font-bold tabular-nums">{liveStories} / {activeEvents} / {livePolls}</p>
-            </div>
           </div>
         </div>
       </div>
 
-      {/* Command metric strip */}
+      {/* Six KPI cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3 text-center">
-          <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Published Today</p>
-          <p className="text-xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{stats.publishedToday ?? 0}</p>
-          <p className="text-[10px] cms2-text-muted">IST day</p>
-        </div>
-        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3 text-center">
-          <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Drafts</p>
-          <p className="text-xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{drafts}</p>
-          <p className="text-[10px] cms2-text-muted">total − approved − pending</p>
-        </div>
-        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3 text-center">
-          <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">All-Time Views</p>
-          <p className="text-xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{stats.totalViews.toLocaleString("en-IN")}</p>
-          <p className="text-[10px] cms2-text-muted">cumulative</p>
-        </div>
-        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3 text-center">
-          <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Active Break/Fast</p>
-          <p className="text-xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{stats.breakingCount}</p>
-          <p className="text-[10px] cms2-text-muted">breaking/flash stories</p>
-        </div>
-        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3 text-center">
-          <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Grievances</p>
-          <p className="text-xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{stats.openGrievances ?? "—"}</p>
-          <p className="text-[10px] cms2-text-muted">open tickets</p>
-        </div>
-        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3 text-center">
-          <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Newsletter Subs</p>
-          <p className="text-xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{stats.newsletterCount ?? "—"}</p>
-          <p className="text-[10px] cms2-text-muted">subscribers</p>
-        </div>
+        {cards.map((c) => (
+          <div key={c.label} className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3.5 text-center">
+            <div className="flex items-center justify-between mb-1.5">
+              <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">{c.label}</p>
+              <div className="w-6 h-6 rounded-lg flex items-center justify-center bg-[var(--cms2-primary)]/10 text-[var(--cms2-primary)]">{c.icon}</div>
+            </div>
+            <p className="cms2-font-mono text-xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5 leading-none">{c.value}</p>
+            <p className="text-[10px] cms2-text-muted leading-none">{c.sub}</p>
+          </div>
+        ))}
       </div>
 
       {/* Generated timestamp */}
       {stats.generatedAt && (
         <p className="text-[10px] text-[var(--admin-text-muted)]">
-          Snapshot generated: {new Date(stats.generatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST
+          Snapshot generated: {generatedAtIst} IST · values computed live from D1; not cached.
         </p>
       )}
     </div>
@@ -952,7 +1120,7 @@ export function EditorialOperations({
                   {new Date(a.publishedAt || a.updatedAt || Date.now()).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" })} IST
                 </span>
                 <span className="text-[10px] font-mono tabular-nums text-[var(--admin-text)] flex-shrink-0">
-                  {a.articleViews?.toLocaleString("en-IN") ?? "0"} views
+                  {a.views.toLocaleString("en-IN")} views
                 </span>
                 <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded flex-shrink-0 ${
                   a.status === "published" ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"
@@ -1015,7 +1183,7 @@ export function ContentIntelligence({
             {(dashboard.top ?? []).slice(0, 6).map((a) => (
               <div key={a.id} className="flex items-center gap-3 text-xs">
                 <span className="flex-1 font-medium truncate text-[var(--admin-text)]">{a.title}</span>
-                <span className="text-[10px] cms2-text-muted flex-shrink-0">{a.articleViews?.toLocaleString("en-IN") ?? "0"} views</span>
+                <span className="text-[10px] cms2-text-muted flex-shrink-0">{a.views.toLocaleString("en-IN")} views</span>
               </div>
             ))}
             {(dashboard.top ?? []).length === 0 && (

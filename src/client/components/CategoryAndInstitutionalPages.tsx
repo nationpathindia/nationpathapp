@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { getLocalizedArticleText, useApp } from "../context/AppContext";
 import { applySeoMetadata, buildCategoryJsonLd } from "../utils/seo";
+import { getArticleReadingTime } from "../utils/readingTime";
 import { AdBanner } from "./Layout";
 import { DynamicAdSlot, useSectionAds } from "./AdSlotRenderer";
 import { AdsterraDisplayBanner } from "./AdsterraLoader";
@@ -331,8 +332,12 @@ export function CategoryPage({ slug, subSlug }: { slug: string; subSlug?: string
                             </span>
                           </>
                         )}
-                        <span aria-hidden="true">·</span>
-                        <span>{leadArticle.readingTime} min read</span>
+                        {getArticleReadingTime(leadArticle) > 0 && (
+  <>
+    <span aria-hidden="true">·</span>
+    <span>{getArticleReadingTime(leadArticle)} min read</span>
+  </>
+)}
                       </div>
                       <h2 className="news-headline text-2xl leading-tight group-hover:text-[#163C80] transition-colors">
                         {leadLoc.title}
@@ -375,7 +380,7 @@ export function CategoryPage({ slug, subSlug }: { slug: string; subSlug?: string
                             {art.subcategory?.name ? (
                               <span className="font-semibold text-[#163C80]">{art.subcategory.name} · </span>
                             ) : null}
-                            {art.authorName || "NationPath Bureau"} · {art.readingTime} min read
+                            {art.authorName || "NationPath Bureau"}{getArticleReadingTime(art) > 0 ? ` · ${getArticleReadingTime(art)} min read` : ""}
                             {loc.isTranslated ? ` · ${loc.resolvedLang.toUpperCase()}` : ""}
                           </div>
                           <h2 className="news-headline text-lg group-hover:text-[#163C80] transition-colors">
@@ -417,7 +422,7 @@ export function CategoryPage({ slug, subSlug }: { slug: string; subSlug?: string
                               {art.subcategory?.name ? (
                                 <span className="font-semibold text-[#163C80]">{art.subcategory.name} · </span>
                               ) : null}
-                              {art.authorName || "NationPath Bureau"} · {art.readingTime} min read
+                              {art.authorName || "NationPath Bureau"}{getArticleReadingTime(art) > 0 ? ` · ${getArticleReadingTime(art)} min read` : ""}
                               {loc.isTranslated ? ` · ${loc.resolvedLang.toUpperCase()}` : ""}
                             </div>
                             <h2 className="news-headline text-lg group-hover:text-[#163C80] transition-colors">

@@ -373,6 +373,12 @@ function AdSenseUnit({
   const targetExpandedH = isCompact ? 50 : Math.min(Math.max(dim.height, 90), 300);
   const adFormat = isCompact || dim.height <= 120 ? "horizontal" : dim.width <= 360 ? "rectangle" : "auto";
 
+  // Always reserve the full ad slot height up front (not just 32px when
+  // unfilled/pending) so the page never shifts when the ad fills. Prevents
+  // Cumulative Layout Shift from the AdSense ins element expanding.
+  const reserveH = targetExpandedH;
+  const insMinH = Math.max(targetExpandedH - 26, 60);
+
   return (
     <div
       className={`w-full mx-auto rounded-xl border transition-all duration-300 text-center overflow-hidden ${
@@ -384,7 +390,7 @@ function AdSenseUnit({
       } ${containerBg} ${className || ""}`}
       style={{
         maxWidth: dim.width >= 728 ? dim.width : Math.max(dim.width, 320),
-        minHeight: isFilled ? targetExpandedH : 32,
+        minHeight: reserveH,
       }}
       data-ad-placement={unit.placementCode}
       data-ad-fill-state={adState}
@@ -405,7 +411,7 @@ function AdSenseUnit({
         style={{
           display: "block",
           width: "100%",
-          minHeight: isFilled ? Math.max(targetExpandedH - 26, 60) : 1,
+          minHeight: insMinH,
           marginTop: isFilled ? 6 : 0,
         }}
         data-ad-client={pubId}
@@ -600,6 +606,34 @@ const SECTION_MOBILE_STICKY_CODE: Record<AdSectionKey, string> = {
   mobile: "M03",
 };
 
+// Session-level dismiss persistence: once dismissed, stays hidden for the
+// remainder of the browser tab session. Persists across React rerenders,
+// SPA navigation, and full page reloads within the same tab session.
+// A new independent browser session can show it again if a valid ad exists.
+function getDismissedStickySections(): Set<string> {
+  if (typeof sessionStorage === "undefined") return new Set();
+  try {
+    const raw = sessionStorage.getItem("np_dismissed_sticky_sections");
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function dismissStickySection(section: string): void {
+  if (typeof sessionStorage === "undefined") return;
+  try {
+    const current = getDismissedStickySections();
+    current.add(section);
+    sessionStorage.setItem("np_dismissed_sticky_sections", JSON.stringify([...current]));
+  } catch {
+    // sessionStorage unavailable or quota exceeded; persistence degrades to
+    // memory-only for this render.
+  }
+}
+
 export function MobileStickyAdBar({
   section,
   categorySlug,
@@ -613,31 +647,77 @@ export function MobileStickyAdBar({
     categorySlug,
     pagePath,
   });
-  const [dismissed, setDismissed] = useState(false);
+  const [dismissed, setDismissed] = useState(
+    getDismissedStickySections().has(section),
+  );
   const [adsenseFilled, setAdsenseFilled] = useState(false);
+  const [mounted, setMounted] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const preferredCode = SECTION_MOBILE_STICKY_CODE[section] || "M03";
   const unit = slots[preferredCode] || slots["M03"];
 
-  if (adFree || device !== "mobile" || !settings.mobileStickyEnabled || dismissed || !unit) {
-    return null;
-  }
+  // Always mount the AdUnitCard so AdSense fill detection can run. The
+  // container stays visually hidden until we know there is a valid ad to
+  // display (image ads known immediately; AdSense requires fill detection).
+  const isImageAd = unit && unit.type !== "adsense";
+  const shouldReveal = isImageAd || adsenseFilled;
+  const showBar =
+    !adFree && device === "mobile" && settings.mobileStickyEnabled && !dismissed && unit;
+
+  if (!showBar) return null;
+
+  const reducedMotion =
+    typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const maxH = Math.min(Math.max(settings.mobileStickyMaxHeightPx || 60, 44), 68);
   const showStickyChrome = unit.type !== "adsense" || adsenseFilled;
+
+  // Auto-dismiss after 10 seconds from first appearance.
+  useEffect(() => {
+    if (!mounted || dismissed) return;
+    timerRef.current = window.setTimeout(() => {
+      setDismissed(true);
+      dismissStickySection(section);
+    }, 10000);
+    return () => {
+      if (timerRef.current) window.clearTimeout(timerRef.current);
+    };
+  }, [mounted, dismissed, section]);
+
+  useEffect(() => {
+    setMounted(true);
+    return () => {
+      setMounted(false);
+      if (timerRef.current) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const dismiss = () => {
+    setDismissed(true);
+    dismissStickySection(section);
+    if (timerRef.current) window.clearTimeout(timerRef.current);
+  };
 
   return (
     <div
       className={
         showStickyChrome
-          ? "md:hidden fixed bottom-14 left-0 right-0 z-30 border-t border-[#E7DFD2] bg-white/95 backdrop-blur-md px-2 py-1 shadow-lg"
+          ? `md:hidden fixed bottom-14 left-0 right-0 z-30 border-t border-[#E7DFD2] bg-white/95 backdrop-blur-md px-2 py-1 shadow-lg ${
+              reducedMotion ? "" : "transition-all duration-300 ease-in-out"
+            } ${!shouldReveal ? "opacity-0 pointer-events-none" : ""}`
           : "hidden"
       }
-      style={{ maxHeight: maxH + 14 }}
+      style={{ maxHeight: maxH + 14, visibility: shouldReveal ? "visible" : "hidden" }}
       role="region"
       aria-label="Mobile Sponsored Banner"
     >
       <div className="relative flex items-center gap-2 max-w-md mx-auto">
+        {shouldReveal && (
+          <span className="text-[9px] font-bold uppercase tracking-wider text-[#5f6368] shrink-0">
+            Ad
+          </span>
+        )}
         <div className="flex-1 min-w-0">
           <AdUnitCard
             unit={unit}
@@ -646,10 +726,10 @@ export function MobileStickyAdBar({
             onAdFillStatus={setAdsenseFilled}
           />
         </div>
-        {settings.mobileStickyDismissible && showStickyChrome && (
+        {shouldReveal && settings.mobileStickyDismissible && showStickyChrome && (
           <button
             type="button"
-            onClick={() => setDismissed(true)}
+            onClick={dismiss}
             aria-label="Close mobile ad"
             className="p-1.5 rounded-lg border border-[#E7DFD2] bg-white text-[#5f6368] hover:text-[#111111] shrink-0"
           >

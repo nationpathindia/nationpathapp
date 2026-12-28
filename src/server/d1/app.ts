@@ -26,7 +26,57 @@ import { verifyToken, adminClaimed } from "./auth";
 import { slugify } from "../articleIntegrity";
 import { validateAnalyticsEvent, hashVisitorIdentifiers, identityFromHeaders, deviceClassFromUA, referrerHostFromHeader, shouldCaptureEvent } from "../analyticsEvents";
 import { ANALYTICS_MODULES } from "../analyticsEvents";
+import { calculateReadingTime } from "../shared/utils/readingTime";
 import { ANALYTICS_RANGES, analyticsWindow, istDateKey, type AnalyticsRange } from "../analyticsReporting";
+
+const OG_IMAGE_RE = /<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["'][^>]*>/i;
+const TWITTER_IMAGE_RE = /<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["'][^>]*>/i;
+
+function isSafePublicHttpUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    const host = u.hostname.toLowerCase();
+    if (host === "localhost" || host === "127.0.0.1" || host === "0.0.0.0" || host === "::1") return false;
+    if (host.endsWith(".local") || host.endsWith(".internal")) return false;
+    // Block private IP ranges
+    if (/^10\./.test(host) || /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host) || /^192\.168\./.test(host)) return false;
+    if (/^127\./.test(host)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function extractOgImageFromUrl(url: string): Promise<string | null> {
+  if (!isSafePublicHttpUrl(url)) return null;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 7000);
+  try {
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": "NationPathIndiaKnowledgeBot/1.0 (+https://nationpathindia.com)",
+        Accept: "text/html, application/xhtml+xml",
+      },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const contentType = res.headers.get("content-type") || "";
+    if (!contentType.includes("text/html")) return null;
+    const contentLength = Number(res.headers.get("content-length") || 0);
+    if (contentLength > 1_500_000) return null;
+    const raw = (await res.text()).slice(0, 1_500_000);
+    const ogMatch = raw.match(OG_IMAGE_RE);
+    if (ogMatch?.[1]) return ogMatch[1];
+    const twMatch = raw.match(TWITTER_IMAGE_RE);
+    if (twMatch?.[1]) return twMatch[1];
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 function getAdminToken(req: Request, url: URL): string {
   const fromQuery = url.searchParams.get("token");
@@ -237,6 +287,12 @@ function mapArticleCreateBody(body: any, id: string, slug: string): any {
   const excerpt = body.excerpt
     ? String(body.excerpt)
     : String(body.content ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 300) || null;
+  // Extract og:image from sourceUrl when no primaryImage is explicitly provided.
+  let resolvedPrimaryImage = body.primaryImage ?? null;
+  if (!resolvedPrimaryImage && body.sourceUrl && typeof body.sourceUrl === "string") {
+    const extracted = await extractOgImageFromUrl(body.sourceUrl);
+    if (extracted) resolvedPrimaryImage = extracted;
+  }
   return {
     id,
     slug,
@@ -248,11 +304,12 @@ function mapArticleCreateBody(body: any, id: string, slug: string): any {
     author_id: body.authorId ?? null,
     author_name: body.authorName ?? null,
     language: body.language ?? "en",
-    primary_image: body.primaryImage ?? null,
+    primary_image: resolvedPrimaryImage,
     primary_image_alt: body.primaryImageAlt ?? null,
     images: gallery,
     video_url: body.videoUrl ?? null,
     image_credit: body.imageCredit ?? null,
+    source_url: body.sourceUrl ?? null,
     breaking: body.breaking ? 1 : 0,
     flash: body.flash ? 1 : 0,
     featured: body.featured ? 1 : 0,
@@ -285,7 +342,7 @@ function mapArticleCreateBody(body: any, id: string, slug: string): any {
     source_desk: body.sourceDesk ?? null,
     translations: body.translations ?? null,
     tags: body.tags ?? [],
-    reading_time: body.readingTime ?? null,
+    reading_time: body.content ? calculateReadingTime(body.content) : (body.readingTime ?? null),
     meta_title: body.seoTitle ?? null,
     meta_description: body.seoDescription ?? null,
     canonical_url: body.canonicalUrl ?? null,
@@ -380,6 +437,11 @@ export async function handleArticlesApi(db: D1Database, req: Request, url: URL, 
       // isDeleted=true soft-deletes; status changes via patch
       const patch: Record<string, unknown> = { ...body };
       if (body.isDeleted === true) patch.is_deleted = true;
+      // Extract og:image from sourceUrl when primaryImage is not explicitly set.
+      if (!patch.primaryImage && patch.sourceUrl && typeof patch.sourceUrl === "string") {
+        const extracted = await extractOgImageFromUrl(patch.sourceUrl);
+        if (extracted) patch.primaryImage = extracted;
+      }
       // Optimistic locking: if client sends version, only apply if it matches.
       const expectedVersion = typeof body.version === "number" ? body.version : undefined;
       const updated = await repo.update(id, patch, { expectedVersion });
@@ -461,9 +523,17 @@ export async function handleArticlesApi(db: D1Database, req: Request, url: URL, 
     }
     if (req.method === "POST") {
       const body = await req.json().catch(() => null);
-      if (!body?.id || !body?.slug || !body?.title) return bad("id, slug, title required");
-      await repo.upsert({ ...body, status: body.status ?? "draft", created_at: body.created_at ?? toSqliteTimestamp(new Date()) });
-      const row = await repo.getById(body.id);
+      if (!body?.title) return bad("title required");
+      let id = body.id;
+      if (!id) id = `art-${crypto.randomUUID().slice(0, 8)}`;
+      const slug = body.slug ? slugify(body.slug) : slugify(body.title);
+      const existingBySlug = await repo.getBySlug(slug);
+      if (existingBySlug && existingBySlug.id !== id) return json({ error: "slug already in use" }, 409);
+      const existingById = await repo.getById(id);
+      if (existingById) return json({ error: "id already in use" }, 409);
+      const finalBody = { ...body, id, slug, status: body.status ?? "draft" };
+      await repo.upsert({ ...finalBody, created_at: body.created_at ?? toSqliteTimestamp(new Date()) });
+      const row = await repo.getById(id);
       return json(row, 201);
     }
   }
@@ -1553,7 +1623,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
           const envR2 = (globalThis as any).__testEnv?.R2;
           const publicBase = "https://media.nationpathindia.com";
           let uploadedUrl = body.dataUrl;
-          let storage = "d1-test";
+          let storage = "d1-dataurl";
           let sizeBytes = Math.round(body.dataUrl.length * 0.75);
 
           // Try R2 upload if binding is available
@@ -1563,7 +1633,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
               const mimeMatch = body.dataUrl.match(/^data:(image\/[a-z0-9+.-]+);/i);
               const mime = mimeMatch ? mimeMatch[1] : "image/png";
               const ext = mime.split("/")[1]?.replace("jpeg", "jpg") || "png";
-              const safeFolder = (body.folder || "test").replace(/[^a-z0-9_-]/gi, "") || "test";
+              const safeFolder = (body.folder || "uploads").replace(/[^a-z0-9_-]/gi, "") || "uploads";
               const filename = `${safeFolder}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
               const base64 = body.dataUrl.split(",")[1];
               const buffer = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
@@ -1583,15 +1653,15 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
           const mimeType = mimeMatch ? mimeMatch[1] : "image/png";
           const asset = {
             id,
-            title: body.title?.trim() || `Test Upload ${new Date().toLocaleDateString()}`,
+            title: body.title?.trim() || "Uploaded Media",
             url: uploadedUrl,
-            alt_text: body.altText?.trim() || body.title?.trim() || "Test media asset",
-            credit: body.credit?.trim() || "Test Admin",
+            alt_text: body.altText?.trim() || body.title?.trim() || "Media asset",
+            credit: body.credit?.trim() || "Admin",
             folder: body.folder || "general",
             storage,
             mime_type: mimeType,
             size_bytes: sizeBytes,
-            uploaded_by: "Test Admin",
+            uploaded_by: "Admin",
             created_at: new Date().toISOString(),
           };
           await repo.upsert(asset);

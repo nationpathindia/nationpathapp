@@ -1,11 +1,12 @@
 import { D1Repository } from "../repository";
 import { toSqliteTimestamp, toJsonText } from "../convert";
+import { calculateReadingTime } from "../../../shared/utils/readingTime";
 
 function b(v: any, d = 0) { return v === undefined || v === null ? d : v; }
 function ts(v: any) { return v ? toSqliteTimestamp(v) : null; }
 function j(v: any) { return toJsonText(v); }
 
-const COLS = ["id","legacy_mongo_id","title","slug","content","excerpt","category_id","subcategory_id","author_id","primary_image","primary_image_alt","images","video_url","image_source","image_credit","breaking","flash","featured","is_editorial","is_astrology","is_deleted","is_editors_pick","is_live","breaking_start","breaking_end","homepage_priority","breaking_priority","status","published_at","scheduled_at","views","likes","shares","insightful","important","surprising","concerning","short_brief","background","why_it_matters","whats_next","key_highlights","key_takeaways","timeline","expert_opinion","fact_check","faq_items","source_desk","translations","available_languages","ai_generated","ai_quality_score","ai_summary","astrology_payload","tags","reading_time","meta_title","meta_description","canonical_url","created_at","updated_at","language","author_name","no_index","seo_keywords","is_premium","version"];
+const COLS = ["id","legacy_mongo_id","title","slug","content","excerpt","category_id","subcategory_id","author_id","primary_image","primary_image_alt","images","video_url","image_source","image_credit","source_url","breaking","flash","featured","is_editorial","is_astrology","is_deleted","is_editors_pick","is_live","breaking_start","breaking_end","homepage_priority","breaking_priority","status","published_at","scheduled_at","views","likes","shares","insightful","important","surprising","concerning","short_brief","background","why_it_matters","whats_next","key_highlights","key_takeaways","timeline","expert_opinion","fact_check","faq_items","source_desk","translations","available_languages","ai_generated","ai_quality_score","ai_summary","astrology_payload","tags","reading_time","meta_title","meta_description","canonical_url","created_at","updated_at","language","author_name","no_index","seo_keywords","is_premium","version"];
 
 // List/card view column projection: excludes heavy detail-only fields
 // (content, source_payload) to reduce rows read per query. Per POSTGREST
@@ -35,9 +36,14 @@ export class ArticlesRepository extends D1Repository {
       return false;
     }
     const version = b(a.version, 0);
+    // Recalculate reading time from full content when content is present
+    // and reading_time is not explicitly overridden in the request.
+    const readingTime = a.content && typeof a.content === "string" && a.reading_time === undefined
+      ? calculateReadingTime(a.content)
+      : a.reading_time ?? null;
     const vals = [
       a.id, a.legacy_mongo_id ?? null, a.title, a.slug, a.content ?? "", a.excerpt ?? null, a.category_id ?? null, a.subcategory_id ?? null, a.author_id ?? null,
-      a.primary_image ?? null, a.primary_image_alt ?? null, j(a.images), a.video_url ?? null, a.image_source ?? null, a.image_credit ?? null,
+      a.primary_image ?? null, a.primary_image_alt ?? null, j(a.images), a.video_url ?? null, a.image_source ?? null, a.image_credit ?? null, a.source_url ?? null,
       b(a.breaking,0), b(a.flash,0), b(a.featured,0), b(a.is_editorial,0), b(a.is_astrology,0), b(a.is_deleted,0), b(a.is_editors_pick,0), b(a.is_live,0),
       a.breaking_start ?? null, a.breaking_end ?? null, b(a.homepage_priority,0), b(a.breaking_priority,0),
       a.status ?? "draft", ts(a.published_at), ts(a.scheduled_at), b(a.views,0), b(a.likes,0), b(a.shares,0), b(a.insightful,0), b(a.important,0), b(a.surprising,0), b(a.concerning,0),
@@ -45,7 +51,7 @@ export class ArticlesRepository extends D1Repository {
       j(a.key_highlights), j(a.key_takeaways), j(a.timeline), j(a.expert_opinion), j(a.fact_check), j(a.faq_items),
       j(a.source_desk), j(a.translations), j(a.available_languages),
       b(a.ai_generated,0), a.ai_quality_score ?? null, a.ai_summary ?? null, j(a.astrology_payload), j(a.tags),
-      a.reading_time ?? null, a.meta_title ?? null, a.meta_description ?? null, a.canonical_url ?? null,
+      readingTime, a.meta_title ?? null, a.meta_description ?? null, a.canonical_url ?? null,
       a.created_at ?? now, now, a.language ?? "en", a.author_name ?? null, b(a.no_index,0), j(a.seo_keywords), b(a.is_premium,0), version,
     ].map(v => (v !== null && typeof v === 'object') ? JSON.stringify(v) : v);
     const placeholders = COLS.map(() => "?").join(",");
@@ -79,7 +85,7 @@ export class ArticlesRepository extends D1Repository {
   // Partial update for PATCH /api/admin/articles/:id (admin fields).
   // Supports optional optimistic locking via expectedVersion.
   async update(id: string, patch: Record<string, unknown>, opts: { expectedVersion?: number } = {}): Promise<any | null> {
-    const allowed = ["title","slug","content","excerpt","status","published_at","scheduled_at","breaking","flash","featured","is_editorial","is_editors_pick","is_live","is_deleted","is_astrology","homepage_priority","breaking_priority","breaking_start","breaking_end","author_name","meta_title","meta_description","canonical_url","language","no_index","is_premium","reading_time","tags","source_desk","short_brief","background","why_it_matters","whats_next","key_highlights","key_takeaways","timeline","expert_opinion","fact_check","faq_items","translations","version"];
+    const allowed = ["title","slug","content","excerpt","status","published_at","scheduled_at","breaking","flash","featured","is_editorial","is_editors_pick","is_live","is_deleted","is_astrology","homepage_priority","breaking_priority","breaking_start","breaking_end","author_name","meta_title","meta_description","canonical_url","language","no_index","is_premium","reading_time","tags","source_desk","source_url","short_brief","background","why_it_matters","whats_next","key_highlights","key_takeaways","timeline","expert_opinion","fact_check","faq_items","translations","version"];
     const jsonCols = new Set(["tags","key_highlights","key_takeaways","timeline","expert_opinion","fact_check","faq_items","translations","source_desk","seo_keywords"]);
     const sets: string[] = [];
     const vals: any[] = [];
@@ -96,11 +102,18 @@ export class ArticlesRepository extends D1Repository {
       if (k === "whyItMatters") return "why_it_matters";
       if (k === "whatsNext") return "whats_next";
       if (k === "sourceDesk") return "source_desk";
+      if (k === "sourceUrl") return "source_url";
       if (k === "seoKeywords") return "seo_keywords";
       return k.replace(/([A-Z])/g, "_$1").toLowerCase();
     };
+    // If content is being updated but reading_time is not explicitly set,
+    // recalculate reading time from the new content.
+    let contentInPatch = false;
+    let readingTimeInPatch = false;
     for (const [k, v] of Object.entries(patch)) {
       const col = toSnake(k);
+      if (col === "content") contentInPatch = true;
+      if (col === "reading_time") readingTimeInPatch = true;
       if (!allowed.includes(col)) continue;
       if (col === "published_at" || col === "scheduled_at") {
         sets.push(`${col}=?`);
@@ -116,6 +129,13 @@ export class ArticlesRepository extends D1Repository {
       } else {
         sets.push(`${col}=?`);
         vals.push(v ?? null);
+      }
+    }
+    if (contentInPatch && !readingTimeInPatch) {
+      const content = patch.content as string | undefined;
+      if (content && typeof content === "string") {
+        sets.push("reading_time=?");
+        vals.push(calculateReadingTime(content));
       }
     }
     sets.push("updated_at=?");

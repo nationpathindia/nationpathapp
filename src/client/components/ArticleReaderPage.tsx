@@ -20,6 +20,7 @@ import { applySeoMetadata, buildArticleJsonLd, safeDate } from "../utils/seo";
 import { trackEvent } from "../utils/ga4";
 import { trackEvent as trackFirstPartyEvent } from "../utils/trackEvent";
 import { EngagedReadTracker } from "../utils/engagedRead";
+import { getArticleReadingTime } from "../utils/readingTime";
 import { DynamicAdSlot, useSectionAds } from "./AdSlotRenderer";
 import { MonetagDirectLinkOffer } from "./MonetagDirectLinkOffer";
 import { AdsterraNativeBanner, AdsterraDisplayBanner, AdsterraLabel, isAdsterraExcludedRoute } from "./AdsterraLoader";
@@ -921,9 +922,13 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
                 year: "numeric",
               })}
             </span>
-            <span aria-hidden="true">·</span>
-            <span>{article.readingTime ?? 2} min read</span>
-            <span aria-hidden="true">·</span>
+            {getArticleReadingTime(article) > 0 && (
+  <>
+    <span aria-hidden="true">·</span>
+    <span>{getArticleReadingTime(article)} min read</span>
+    <span aria-hidden="true">·</span>
+  </>
+)}
             <span className="tabular-nums">{(article.views ?? 0).toLocaleString("en-IN")} views</span>
           </div>
 
@@ -1421,7 +1426,9 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
                       <p className="text-xs font-semibold text-[#111111] group-hover:text-[#163C80] line-clamp-2">
                         {relLoc.title}
                       </p>
-                      <span className="text-[11px] text-[#5f6368]">{rel.readingTime} min read</span>
+                      {getArticleReadingTime(rel) > 0 && (
+  <span className="text-[11px] text-[#5f6368]">{getArticleReadingTime(rel)} min read</span>
+)}
                     </div>
                   </button>
                 );

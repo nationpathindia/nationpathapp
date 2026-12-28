@@ -174,7 +174,7 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
     title, slug, excerpt, categoryId, subcategoryId, authorName, language,
     publishedAt, scheduledAt, status, tagsText, content,
     image, primaryImageAlt, imageCredit, primaryImageCaption,
-    galleryImages, videoUrl, storyImage, bannerImage,
+    galleryImages, videoUrl, storyImage, bannerImage, sourceUrl,
     shortBrief, background, whyItMatters, whatsNext,
     highlights, takeaways, timeline, expertOpinion,
     factStatus, factVerdict, factNote, faqItems,
@@ -202,6 +202,8 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
 
   // 2. Visuals & Media
   const [image, setImage] = useState("/src/assets/images/hero_parliament_india_1796214376155.jpg");
+  const [sourceUrl, setSourceUrl] = useState("");
+  const [extractingMeta, setExtractingMeta] = useState(false);
   const [primaryImageAlt, setPrimaryImageAlt] = useState("");
   const [imageCredit, setImageCredit] = useState("NationPath Photo Desk");
   const [primaryImageCaption, setPrimaryImageCaption] = useState("");
@@ -351,6 +353,62 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
   const slugFromTitle = (t: string): string =>
     t.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "").slice(0, 80) || "story";
 
+  const fetchOgImage = async (url: string): Promise<string | null> => {
+    if (!url || !/^https?:\/\//i.test(url)) return null;
+    try {
+      const u = new URL(url);
+      const host = u.hostname.toLowerCase();
+      if (host === "localhost" || host === "127.0.0.1" || host === "0.0.0.0" || host === "::1") return null;
+      if (/^10\./.test(host) || /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host) || /^192\.168\./.test(host)) return null;
+      if (/^127\./.test(host)) return null;
+    } catch {
+      return null;
+    }
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 7000);
+      const res = await fetch(url, {
+        headers: {
+          "User-Agent": "NationPathIndiaKnowledgeBot/1.0 (+https://nationpathindia.com)",
+          Accept: "text/html, application/xhtml+xml",
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (!res.ok) return null;
+      const ct = res.headers.get("content-type") || "";
+      if (!ct.includes("text/html")) return null;
+      const cl = Number(res.headers.get("content-length") || 0);
+      if (cl > 1_500_000) return null;
+      const raw = (await res.text()).slice(0, 1_500_000);
+      const ogMatch = raw.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["'][^>]*>/i);
+      if (ogMatch?.[1]) return ogMatch[1];
+      const twMatch = raw.match(/<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["'][^>]*>/i);
+      if (twMatch?.[1]) return twMatch[1];
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  const handleSourceUrlChange = async (v: string) => {
+    setSourceUrl(v);
+    setFormDirty(true);
+    // Auto-extract og:image when URL changes and no explicit primary image is set.
+    if (v.trim() && !image) {
+      setExtractingMeta(true);
+      try {
+        const extracted = await fetchOgImage(v);
+        if (extracted) {
+          setImage(extracted);
+          showToast("Feature image extracted from source URL.");
+        }
+      } finally {
+        setExtractingMeta(false);
+      }
+    }
+  };
+
   const wordCount = content.replace(/<[^>]+>/g, " ").split(/\s+/).filter(Boolean).length;
 
   const availableSubs = useMemo(
@@ -373,6 +431,7 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
     setTagsText("");
     setContent("");
     setImage("/src/assets/images/hero_parliament_india_1796214376155.jpg");
+    setSourceUrl("");
     setPrimaryImageAlt("");
     setImageCredit("NationPath Photo Desk");
     setPrimaryImageCaption("");
@@ -484,6 +543,7 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
     setTagsText(asArray(art.tags).join(", "));
     setContent(typeof art.content === "string" ? art.content : "");
     setImage(art.primaryImage || "");
+    setSourceUrl(art.sourceUrl || "");
     setPrimaryImageAlt(art.primaryImageAlt || "");
     setImageCredit(art.imageCredit || "");
     setPrimaryImageCaption(art.primaryImageCaption || "");
@@ -652,6 +712,7 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
       contentOrigin,
       tags: tags.length > 0 ? tags : undefined,
       primaryImage: image || undefined,
+      sourceUrl: sourceUrl.trim() || undefined,
       primaryImageAlt: primaryImageAlt.trim() || undefined,
       imageCredit: imageCredit.trim() || undefined,
       images: galleryImages.length > 0 ? galleryImages : undefined,
@@ -666,7 +727,10 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
     });
     if (!res.ok) return null;
     const json = await res.json().catch(() => ({}));
-    return json?.article || null;
+    const saved = json?.article || null;
+    if (saved?.primaryImage) setImage(saved.primaryImage);
+    if (saved?.sourceUrl) setSourceUrl(saved.sourceUrl);
+    return saved;
   };
 
   const wrapSelection = (before: string, after: string) => {
@@ -990,6 +1054,7 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
       contentOrigin,
       tags: tags.length > 0 ? tags : undefined,
       primaryImage: image || undefined,
+      sourceUrl: sourceUrl.trim() || undefined,
       primaryImageAlt: primaryImageAlt.trim() || undefined,
       imageCredit: imageCredit.trim() || undefined,
       primaryImageCaption: primaryImageCaption.trim() || undefined,
@@ -1078,6 +1143,12 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
       return;
     }
 
+    // Parse saved article to sync image and sourceUrl from server response.
+    const savedJson = await res.json().catch(() => ({}));
+    const saved = savedJson?.article || null;
+    if (saved?.primaryImage) setImage(saved.primaryImage);
+    if (saved?.sourceUrl) setSourceUrl(saved.sourceUrl);
+
     // Advance through remaining stages after successful response
     while (stageIndex < stages.length) {
       advanceStage();
@@ -1089,13 +1160,13 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
     setPublishProgress(100);
     setPublishStage(null);
 
-    // After a short delay to let user see success, reset and reload
+    // After a short delay to let user see success, close modal and reload list.
+    // Keep form state (including image preview) so user can continue editing.
     setTimeout(() => {
       setPublishModalOpen(false);
       setPublishResult(null);
       setPublishProgress(0);
       setPublishError("");
-      resetForm();
       void reload();
     }, 1200);
   };
@@ -1560,6 +1631,27 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
                 ))}
               </div>
             )}
+            {/* Source URL / News Link — extract og:image as feature image */}
+            <div className="relative flex-1">
+              <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                Source URL (News Link)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="url"
+                  value={sourceUrl}
+                  onChange={(e) => handleSourceUrlChange(e.target.value)}
+                  placeholder="https://example.com/article"
+                  className="flex-1 rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
+                />
+                {extractingMeta && (
+                  <span className="px-2 py-1.5 text-[10px] text-[#163C80] animate-pulse">Extracting…</span>
+                )}
+              </div>
+              <p className="text-[10px] text-slate-400 mt-1">
+                Enter an external article URL to extract its feature image (og:image) as the lead image.
+              </p>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="relative">
                 <input

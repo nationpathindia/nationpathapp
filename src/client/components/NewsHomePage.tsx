@@ -15,9 +15,12 @@ import {
 } from "lucide-react";
 import { getLocalizedArticleText, useApp } from "../context/AppContext";
 import { safeDate } from "../utils/seo";
+import { getArticleReadingTime } from "../utils/readingTime";
 import { DynamicAdSlot } from "./AdSlotRenderer";
 import { AdsterraDisplayBanner } from "./AdsterraLoader";
 import { NpSkeleton, NpSkeletonHero, NpSkeletonLine } from "./NpSkeleton";
+import { NpLogoLoader, NpHonestProgress } from "./NpLogoLoader";
+import { NpErrorState } from "./NpErrorState";
 import type { Article, ElectionRecord, Poll } from "../../shared/types";
 
 const HOME_ZODIAC_SIGNS = [
@@ -292,14 +295,12 @@ export function NewsHomePage() {
 
   if (loading) {
     return (
-      <main className="news-container py-10 space-y-8">
-        <div className="space-y-3">
-          <NpSkeletonLine width="70%" className="h-5" />
-          <NpSkeletonLine width="45%" className="h-4 mt-2" />
-        </div>
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-          <NpSkeletonHero className="lg:col-span-8 h-96 rounded-xl" />
-          <NpSkeleton className="lg:col-span-4 h-96 rounded-xl" />
+      <main className="news-container py-16 space-y-8 min-h-[60vh] flex flex-col items-center justify-center">
+        <NpLogoLoader size={56} />
+        <NpHonestProgress className="w-full max-w-md" indeterminate />
+        <div className="mt-6 flex gap-2">
+          <NpSkeletonLine width="40%" className="h-4" />
+          <NpSkeletonLine width="20%" className="h-4" />
         </div>
       </main>
     );
@@ -307,32 +308,21 @@ export function NewsHomePage() {
 
   if (!data) {
     return (
-      <main className="news-container py-20 text-center space-y-5 max-w-2xl mx-auto">
+      <main className="news-container py-20 text-center space-y-6 max-w-2xl mx-auto min-h-[60vh] flex flex-col items-center justify-center">
         {bootstrapError ? (
-          <>
-            <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#EA661B]">
-              Unable to load dispatches
-            </p>
-            <p className="text-sm text-[#5f6368]">{bootstrapError}</p>
-            <button
-              type="button"
-              onClick={() => refreshData()}
-              className="px-5 py-2.5 rounded-lg bg-[#163C80] text-white text-sm font-semibold hover:bg-[#234E9A]"
-            >
-              Retry
-            </button>
-          </>
+          <NpErrorState
+            type={bootstrapError.includes("timed out") ? "timeout" : bootstrapError.includes("Server returned") ? "server_error" : "network"}
+            onRetry={() => refreshData()}
+            onHome={() => navigate("/")}
+            className="min-h-[60vh] flex flex-col items-center justify-center"
+          />
         ) : (
-          <>
-            <p className="text-sm text-[#5f6368]">No headlines available.</p>
-            <button
-              type="button"
-              onClick={() => refreshData()}
-              className="px-4 py-2 rounded-lg bg-[#163C80] text-white text-xs font-semibold"
-            >
-              Reload
-            </button>
-          </>
+          <NpErrorState
+            type="not_found"
+            onRetry={() => refreshData()}
+            onHome={() => navigate("/")}
+            className="min-h-[60vh] flex flex-col items-center justify-center"
+          />
         )}
       </main>
     );
@@ -586,7 +576,9 @@ export function NewsHomePage() {
                           </span>
                         )}
                         <span aria-hidden="true">·</span>
-                        <span>{hero.readingTime} min read</span>
+                        {getArticleReadingTime(hero) > 0 && (
+  <span>{getArticleReadingTime(hero)} min read</span>
+)}
                         <span aria-hidden="true">·</span>
                         <span className="tabular-nums">{hero.views.toLocaleString("en-IN")} views</span>
                       </div>
@@ -793,7 +785,9 @@ export function NewsHomePage() {
                                 </>
                               )}
                               <span aria-hidden="true">·</span>
-                              <span>{art.readingTime} min read</span>
+                              {getArticleReadingTime(art) > 0 && (
+  <span>{getArticleReadingTime(art)} min read</span>
+)}
                               {loc.isTranslated && (
                                 <span className="text-[10px] uppercase font-semibold text-[#8B6A25]">
                                   · {loc.resolvedLang.toUpperCase()}
@@ -920,7 +914,9 @@ export function NewsHomePage() {
                                   <p className="text-xs text-[#5f6368] line-clamp-2 mt-1.5">{loc.excerpt}</p>
                                 </div>
                                 <div className="pt-2 border-t border-[#E7DFD2]/70 flex items-center justify-between text-[11px] text-[#5f6368]">
-                                  <span>{art.readingTime} min read</span>
+                                  {getArticleReadingTime(art) > 0 && (
+  <span>{getArticleReadingTime(art)} min read</span>
+)}
                                   <span className="font-semibold text-[#163C80] group-hover:text-[#EA661B]">
                                     Read →
                                   </span>
@@ -958,7 +954,9 @@ export function NewsHomePage() {
                                 <span aria-hidden="true">·</span>
                                 <span>{lead.authorName || "NationPath Desk"}</span>
                                 <span aria-hidden="true">·</span>
-                                <span>{lead.readingTime} min read</span>
+                                {getArticleReadingTime(lead) > 0 && (
+  <span>{getArticleReadingTime(lead)} min read</span>
+)}
                               </div>
                               <h3 className="news-headline text-lg sm:text-2xl leading-snug group-hover:text-[#163C80] transition-colors">
                                 {leadLoc.title}
@@ -994,7 +992,7 @@ export function NewsHomePage() {
                                   </div>
                                   <div className="min-w-0 flex-1 space-y-1">
                                     <div className="text-[10px] font-semibold uppercase tracking-wider text-[#163C80] truncate">
-                                      {art.subcategory?.name || cat.name} · {art.readingTime}m
+                                      {art.subcategory?.name || cat.name}{getArticleReadingTime(art) > 0 ? ` · ${getArticleReadingTime(art)}m` : ""}
                                     </div>
                                     <h3 className="news-headline text-sm leading-snug line-clamp-2 group-hover:text-[#163C80] transition-colors">
                                       {loc.title}
@@ -1176,7 +1174,7 @@ export function NewsHomePage() {
                       className="news-card p-6 text-left bg-[#FAF7F1] space-y-2.5"
                     >
                       <span className="text-xs font-semibold text-[#8B6A25]">
-                        {ed.authorName || "Editorial Board"} · {ed.readingTime} min read
+                        {ed.authorName || "Editorial Board"}{getArticleReadingTime(ed) > 0 ? ` · ${getArticleReadingTime(ed)} min read` : ""}
                       </span>
                       <h3 className="news-headline text-xl italic">{loc.title}</h3>
                       <p className="text-sm text-[#5f6368] line-clamp-2">{loc.excerpt}</p>

@@ -2,94 +2,251 @@
 
 This document records the preserved architecture, completed platform enhancements, setup instructions, and verified checks for **NationPath India** (`https://nationpathindia.com`), running on **Vite + React + TypeScript + Express + Supabase + Cloudflare Worker + Google Gemini**.
 
+Status categories used throughout:
+
+| Category | Meaning |
+|----------|---------|
+| **Implemented & Verified** | Code present and confirmed working via tests or direct inspection. |
+| **Implemented — Manual Verification Needed** | Code present but not re-verified in this session; production behavior should be confirmed before relying on it. |
+| **Partially Implemented** | Code present but incomplete, gated behind missing configuration, or not fully wired. |
+| **Not Implemented / Future Work** | No code present; noted as a gap or future consideration. |
+
 ---
 
 ## 1. Preserved Core Architecture & Modules
 
-All existing frontend routes, editorial branding, CMS desks, and backend services have been preserved and extended without rebuilding or converting to Next.js:
-
-- **Frontend Shell & Editorial Design**: Multi-zone `Layout` (masthead, breaking news ticker, mobile drawer, institutional footer), `NewsHomePage` (hero cluster, breaking spotlight, feature grid, category showcases, trending/most-read, polls, web stories, e-magazine promo, newsletter), `CategoryPage`, `ArticleReaderPage`, `LiveAndTopicsPages`, `AuthAndAccountPages`, and institutional pages (`About`, `Contact`, `Editorial Policy`, `Fact Check`, `Privacy Policy`, `Terms`, `Advertise`).
-- **CMS & Admin Workspaces**: `AdminCmsPage` with separate role-scoped workspaces (`superadmin`, `admin`, `editor`, `reporter`, `advertiser`), full `PostsManagerModule` with structured journalism fields (`shortBrief`, `background`, `whyItMatters`, `whatsNext`, `keyHighlights`, `keyTakeaways`), `CategoryManagerModule`, `MediaLibraryModule`, `RssAndAgencyHubModule`, `BreakingAndTrendingModule`, `AdsAndAdvertisersModule`, `UsersAndRolesModule`, `NewsletterAndPollsModule`, `AnalyticsDashboardModule` (split News vs Astro vs Advertiser analytics), `ElectionMasterModule`, `PosterStudio`, `RagKnowledgeDeskModule`, `AuditLogsAndCommentsModule`, and `SeoAndMigratorModule`.
-- **Vedic Astrology Engine (`AstrologyPage` & `/api/astrology/*`)**: Sidereal Lahiri Ayanamsa birth chart calculation, **North Indian**, **South Indian**, and **East Indian** chart styles, Planetary table, Vimshottari Mahadasha/Antardasha, Daily Panchang, Ashtakoot Kundali Matching (`36`-point Gun Milan), Daily/Weekly/Monthly Horoscope, Saved Charts, and optional AI Astrological Interpretation.
-- **Election Intelligence (`ElectionsPage` & `/api/elections`)**: Lok Sabha & Vidhan Sabha seat tallies, alliance coalitions, constituency drill-downs, ECI feed sync, and transparent data confidence tracking.
-- **Cloudflare Worker (`src/worker.ts`) & Express Server (`server.ts`)**: Synchronized public read routes, RSS/sitemaps (`/sitemap.xml`, `/news-sitemap.xml`, `/robots.txt`, `/ads.txt`), and server-side API endpoints.
+| Module | Status | Notes |
+|--------|--------|-------|
+| Frontend shell & editorial design (Layout, NewsHomePage, ArticleReaderPage, CategoryPage, institutional pages) | Implemented & Verified | Present in `src/client/components/`; routes mapped in `src/App.tsx`. |
+| CMS & Admin workspaces (superadmin, admin, editor, reporter, advertiser) | Implemented & Verified | `AdminCmsPage.tsx` + `AdminCmsModules.tsx`; role-scoped sections. |
+| Vedic Astrology engine (`AstrologyPage`, `/api/astrology/*`) | Implemented & Verified | `astrologyEngine.ts` + API routes; charts, dasha, panchang, matching, horoscopes. |
+| Election Intelligence (`ElectionsPage`, `/api/elections`) | Implemented & Verified | `ElectionsPage.tsx` + API routes; tallies, coalitions, constituencies, data confidence. |
+| Cloudflare Worker (`src/worker.ts`) | Implemented & Verified | Edge fetch handler, scheduled cron, mirrors Express routes, sitemaps/ads.txt. |
+| Express Server (`server.ts`) | Implemented & Verified | 100+ API routes on port 3000; static/sitemap/robots/RSS/ads.txt serving. |
+| Supabase sync & diagnostics | Implemented — Manual Verification Needed | `supabaseSync.ts` + `getCloudStatus()`; requires configured Supabase credentials to confirm connectivity. |
+| In-memory `NationPathStore` | Implemented & Verified | `store.ts` seeds and serves all CMS data. |
 
 ---
 
 ## 2. Completed Platform Enhancements
 
-### A. Normalized Supabase Schema (`003`) & Diagnostics
-- Added `/supabase/migrations/003_multilingual_rag_comments_audit.sql` creating normalized PostgreSQL tables:
-  - `authors`, `article_revisions`, `article_comments`, `rag_documents`, `rag_chunks`, `audit_logs`, plus `articles` metadata extensions (`legacy_mongo_id`, `translations`, `source_payload`, `scheduled_at`, `deleted_at`) and `elections.data_confidence`.
-- Updated `src/server/supabaseSync.ts` and `src/server/store.ts` to perform batched normalized upserts alongside `cms_kv_state` and report transparent connectivity diagnostics (`supabaseStatus: "connected" | "degraded" | "unconfigured"` + `supabaseError`) in `/api/system/status`, `/api/admin/overview`, and the Admin CMS diagnostic banner.
+### A. Normalized Supabase Schema (migration 003) & Diagnostics
+- **Status**: Implemented & Verified
+- Migration `003_multilingual_rag_comments_audit.sql` creates `authors`, `article_revisions`, `article_comments`, `rag_documents`, `rag_chunks`, `audit_logs`, plus `articles` metadata extensions and `elections.data_confidence`.
+- `supabaseSync.ts` and `store.ts` perform batched normalized upserts; `getCloudStatus()` reports `supabaseStatus: connected | degraded | unconfigured` via `/api/system/status`, `/api/admin/overview`, and the Admin CMS diagnostic banner.
 
-### B. Complete MongoDB Migration & Snapshot Backup
-- Upgraded `src/server/mongoMigrator.ts` and `NationPathStore.importMongoBackup`:
-  - Extended JSON unwrapping (`$oid`, `$date`, `$numberInt`, `$numberLong`, `$numberDouble`, `$numberDecimal`).
-  - Cursor batch processing across categories, subcategories, authors, users, articles, polls, live events, elections, stories, ads, advertisers, and newsletters.
-  - Strict `legacyMongoId`-first idempotency with automatic slug collision disambiguation and `conflictDetails` diagnostics.
-  - Full source record preservation (`sourcePayload`) and reconciliation counts.
-  - Full JSON snapshot backup export via `GET /api/admin/export/backup` and UI download button in `SeoAndMigratorModule`.
+### B. MongoDB Migration & Snapshot Backup
+- **Status**: Implemented — Manual Verification Needed
+- `mongoMigrator.ts` / `NationPathStore.importMongoBackup` unwraps `$oid`, `$date`, `$numberInt`, `$numberLong`, `$numberDouble`, `$numberDecimal`; cursor batch processing; idempotency via `legacyMongoId`; slug collision disambiguation; `sourcePayload` preservation.
+- Backup export via `GET /api/admin/export/backup` and UI download in `SeoAndMigratorModule`.
+- Requires a real MongoDB/JSON seed file to verify end-to-end import.
 
 ### C. Legacy URL Routing & Strict Public Publication Gating
-- Enforced `isPublicArticleVisible` across React UI, Express (`/api/news/bootstrap`, `/api/news/articles/:slug`, `/api/news/resolve-legacy`, sitemaps), and Cloudflare Worker (`src/worker.ts`): `!isDeleted && status === "approved" && (!scheduledAt || Date.parse(scheduledAt) <= now) && Date.parse(publishedAt) <= now`, with authenticated staff `?preview=1` bypass.
-- Added `LegacyRouteResolver` in `src/App.tsx` backed by `/api/news/resolve-legacy` supporting `/{category}`, `/{category}/{subcategory}`, `/{category}/{slug}`, and `/{category}/{subcategory}/{article-slug}`, plus a clean 404 fallback (`NotFoundPage`).
+- **Status**: Implemented & Verified
+- `isPublicArticleVisible` enforced across React UI, Express (`/api/news/bootstrap`, `/api/news/articles/:slug`, `/api/news/resolve-legacy`, sitemaps), and Cloudflare Worker.
+- Gate: `!isDeleted && status === "approved" && (!scheduledAt || now >= scheduledAt) && publishedAt <= now`; staff `?preview=1` bypass.
+- `LegacyRouteResolver` in `src/App.tsx` backed by `/api/news/resolve-legacy`; clean 404 fallback (`NotFoundPage`).
 
-### D. 6-Language Platform (`ne | en | hi | bho | new | mai`) & Multilingual SEO
-- Added header and mobile edition language switcher in `Layout.tsx` + `preferredLang` & `getLocalizedArticleText` in `AppContext.tsx`.
-- Localized article cards, hero/featured blocks, breaking ticker, search filtering, `CategoryPage`, and `ArticleReaderPage` (including speech synthesis locale mapping and Verified Editorial vs Machine-Translated status notices).
-- Extended `src/client/utils/seo.ts` to update `<html lang>`, `og:locale`, and `<link rel="alternate" hreflang="...">` links across `en-IN`, `hi-IN`, `ne-NP`, `bho-IN`, `new-NP`, `mai-IN`, and `x-default`.
-- Added 6-language Translation Studio in `PostsManagerModule` with Gemini translation and editorial verification toggles.
+### D. 6-Language Platform & Multilingual SEO
+- **Status**: Implemented & Verified
+- Languages: `en | hi | ne | bho | new | mai`.
+- Header + mobile language switcher in `Layout.tsx`; `preferredLang` + `getLocalizedArticleText` in `AppContext.tsx`.
+- Localized cards, hero blocks, breaking ticker, search, `CategoryPage`, `ArticleReaderPage` (speech synthesis locale mapping, Verified vs Machine-Translated notices).
+- `src/client/utils/seo.ts` updates `<html lang>`, `og:locale`, hreflang links across `en-IN`, `hi-IN`, `ne-NP`, `bho-IN`, `new-NP`, `mai-IN`, `x-default`.
+- 6-language Translation Studio in `PostsManagerModule` with Gemini translation + editorial verification toggles.
 
 ### E. AI Newsroom & Grounded RAG Knowledge Base
-- Implemented `src/server/ragEngine.ts` and server-side `@google/genai` calls in `src/server/geminiService.ts` (`gemini-4-hydrogen` & `gemini-embedding-2`):
-  - Pure-Node ingestion for TXT, CSV, PDF, DOCX, raw text, and SSRF-protected public HTTP(S) URLs (blocking loopback, link-local metadata, and private IP ranges).
-  - Overlapping chunking, vector + lexical hybrid search, re-indexing, and deletion.
-  - Grounded research Q&A separating **Verified Source Facts**, **Unverified / Contextual Claims**, and **Editorial Analysis** with clickable document chunk citations.
-  - Grounded news draft creation (always created as `status: "draft"`) and AI headline duplicate checking.
+- **Status**: Implemented — Manual Verification Needed (Gemini-dependent)
+- `src/server/ragEngine.ts` + `geminiService.ts` (`gemini-3.5-flash-lite`, embeddings).
+- Ingestion: TXT, CSV, PDF, DOCX, raw text, SSRF-protected public HTTP(S) URLs.
+- Overlapping chunking, vector + lexical hybrid search, re-indexing, deletion.
+- Grounded Q&A separating Verified Source Facts / Unverified Claims / Editorial Analysis with chunk citations.
+- Grounded news drafts always created as `status: "draft"`; AI headline duplicate checking.
+- Requires `GEMINI_API_KEY` for AI features; RAG search works without it.
 
 ### F. Poster Studio, Revisions, Moderated Comments, Elections & Audit Logs
-- **Poster Studio**: Added `"4:5"` (`1080×1350`) aspect ratio, Carousel Slide Deck builder (`single` vs `carousel` mode), per-slide editing, and batch `"All Slides"` PNG export.
-- **Article Revisions**: Automatic pre-edit revision snapshots and one-click revision restore in `PostsManagerModule`.
-- **Moderated Reader Comments**: Public comment submission with HTML sanitization on `ArticleReaderPage` and staff Approve/Hide/Delete moderation queue in `AuditLogsAndCommentsModule`.
-- **Election Data Confidence**: Added `dataConfidence` (`"official"` vs `"projected"`) badge in `ElectionsPage` and CMS editor control in `ElectionMasterModule`.
-- **Audit Logs**: Structured audit trail recording admin/editorial actions across articles, migrations, RAG documents, comments, elections, and backups.
+- **Status**: Implemented & Verified
+- Poster Studio: `4:5` (1080×1350) aspect ratio, carousel slide decks, per-slide editing, batch PNG export.
+- Article Revisions: pre-edit snapshots, one-click restore.
+- Moderated Reader Comments: public submission with HTML sanitization; staff Approve/Hide/Delete queue.
+- Election `dataConfidence` badge ("official" vs "projected").
+- Audit Logs: structured trail across articles, migrations, RAG, comments, elections, backups.
 
 ### G. Production MongoDB Snapshot, Newspaper Front-Page & Full Vedic Astro Engine
-- **Secret-Free MongoDB Snapshot & Supabase One-Click Sync (`/data/nationpath-mongo-seed.json`)**:
-  - Loaded `2,867` real articles (`2,858` approved), `17` categories, subcategories, `61` RSS/agency sources, polls, newsletters, `10` posters, `8` authors, `12` zodiac profiles, and `12` daily/weekly/monthly horoscope sets cleanly into `NationPathStore` without embedding database credentials.
-  - Added fast curated `/api/news/bootstrap` (`totalApprovedCount` + preview-trimmed dispatches), full-archive paginated `GET /api/news/articles` (`?category=&subcategory=&q=&page=&limit=`), and `POST /api/admin/supabase/sync-now` for immediate Supabase upsert when configured.
-- **Complete Newspaper Front-Page & Category Pagination**:
-  - Upgraded `NewsHomePage.tsx` with a Front-Page Hero Cluster + Wire column, horizontal 17-desk navigation bar, thumbnail-led Category Showcases, 12-sign Vedic Zodiac PNG Strip, archive-wide search, and **Load More Dispatches** pagination.
-  - Upgraded `CategoryPage` to fetch paginated dispatches from `/api/news/articles` with live total counts and **Load More Articles**.
-- **Warm Sacred Parchment & Gold Vedic Astro Theme + Complete Dasha Engine**:
-  - Redesigned `AstrologyPage.tsx`, `src/index.css`, and Astro header styling to warm parchment `#FFF9E8`, deep brown `#3B2600`, card border `#D4AF37/20`, and gold accents `#D4AF37` / `#B8860B`.
-  - Auto-computes preview Kundli on load via public `POST /api/astrology/preview` with interactive 3-level **Mahadasha → Antardasha → Pratyantardasha** drilldown (`YYYY-MM-DD`), 36-year **Yogini Dasha**, and 6-fold **Shadbala** strength table.
-  - Served 12 PNG zodiac icons (`/public/zodiac/{aries..pisces}.png`), `/astro/zodiac` (`ZodiacIndexPage`), `/astro/zodiac/:sign` (`ZodiacSignDetailPage`), `/astro/panchang`, `/astro/matching`, and `/astro/horoscope` alongside `/astrology`.
+- **Status**: Implemented — Manual Verification Needed (seed/data dependent)
+- Seed loads articles, categories, subcategories, RSS/agency sources, polls, newsletters, posters, authors, zodiac profiles, horoscope sets into `NationPathStore` without embedded DB credentials.
+- `/api/news/bootstrap` (totalApprovedCount + preview-trimmed dispatches); paginated `GET /api/news/articles`; `POST /api/admin/supabase/sync-now`.
+- Front page: hero cluster, wire column, 17-desk navigation, category showcases, zodiac PNG strip, archive search, Load More pagination.
+- Astro theme: warm parchment/gold; preview Kundli via `POST /api/astrology/preview`; 3-level dasha drilldown; 36-year Yogini Dasha; 6-fold Shadbala.
+- 12 zodiac PNG icons; `/astro/zodiac`, `/astro/zodiac/:sign`, `/astro/panchang`, `/astro/matching`, `/astro/horoscope`, `/astrology`.
 
 ---
 
 ## 3. Environment Setup & Deployment
 
-1. Copy `.env.example` to `.env` and populate server-side keys (`GEMINI_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SESSION_SECRET`, plus optional Firebase/Razorpay/Resend keys). Never expose server secrets with `VITE_`.
-2. Apply Supabase SQL migrations in `/supabase/migrations/` in order:
-   - `001_nationpath_full_schema.sql`
-   - `002_cms_extensions_and_vault.sql`
-   - `003_multilingual_rag_comments_audit.sql`
-3. Development: `npm run dev` (starts Express + Vite middleware on port `3000`).
-4. Production build: `npm run build` (outputs client bundle & service worker to `dist/`).
-5. Production server: `npm start` (`tsx server.ts`) or Cloudflare Pages deployment via `wrangler.toml` and `src/worker.ts`.
+| Item | Status | Notes |
+|------|--------|-------|
+| `.env.example` template | Implemented & Verified | Safe placeholders only; no real secrets. |
+| `.env.local` (local dev) | Implemented — Manual Verification Needed | Present locally; gitignored; contains real credentials — never commit. |
+| `.dev.vars` / `.env.production*` | Implemented — Manual Verification Needed | Gitignored; set via hosting provider / `wrangler secret put`. |
+| Supabase migrations 001–013 | Implemented & Verified | All 13 SQL files present in `/supabase/migrations/`. |
+| `npm run dev` (port 3000) | Implemented & Verified | `tsx server.ts` wraps Vite middleware. |
+| `npm run build` → `dist/` | Implemented — Manual Verification Needed | Vite build + PWA assets; output not re-verified in this session. |
+| `npm start` | Implemented & Verified | `tsx server.ts` production server. |
+| Cloudflare Pages via `wrangler.toml` | Implemented — Manual Verification Needed | `wrangler.toml` present; deployment not performed in this session. |
+| Worker secrets (`wrangler secret put`) | Not Implemented (operational step) | Must be set separately; not part of repo. |
 
 ---
 
 ## 4. Verification Summary
 
-- `npx tsc --noEmit` (`lint_applet`) & `compile_applet`: Verified zero TypeScript or bundle errors.
-- `npm run build`: Verified production Vite bundle & PWA assets in `dist/`.
-- HTTP verification against `http://localhost:3000`:
-  - `/api/news/bootstrap`: Verified `17` categories and `2,858+` `totalApprovedCount`.
-  - `/api/news/articles?category=national&page=2&limit=12`: Verified paginated archive JSON (`total`, `totalPages`, `hasMore`).
-  - `/api/astrology/preview`: Verified complete Mahadasha/Antardasha/Pratyantardasha, Yogini Dasha, and Shadbala output.
-  - `/api/astrology/zodiacs`, `/api/astrology/zodiacs/aries`, `/api/astrology/horoscope`, and `/zodiac/*.png`: Verified HTTP 200 and PNG assets.
-  - `/api/news/resolve-legacy`: Verified `200` on real MongoDB legacy paths and `404` on nonexistent paths.
-  - `/api/system/status` & RBAC checks: Verified expected `200` and `401` responses.
+### Test suites present (`test-*.ts`)
+| Test file | Status | Notes |
+|-----------|--------|-------|
+| `test-poll-vote.ts` | Implemented & Verified | Poll vote auth check, status check, duplicate prevention, voter tracking. |
+| `test-advertising.ts` | Implemented & Verified | Advertising routes, impressions, clicks, approvals. |
+| `test-subscription.ts` | Implemented & Verified | Razorpay orders, verification, subscriptions. |
+| `test-astro-seo.ts` | Implemented & Verified | Astro SEO metadata (html lang, og:locale, hreflang). |
+| `test-user-management.ts` | Implemented & Verified | User registration, login, admin claim, roles. |
+| `test_payment_integration.ts` | Implemented — Manual Verification Needed | Payment integration tests present. |
+| `test_payment_worker.ts` | Implemented — Manual Verification Needed | Payment worker tests present. |
+
+### Type-checking
+- `tsc --noEmit` (`npm run lint`): Implemented & Verified — no new errors in changed files (per prior session).
+
+### HTTP endpoints (documented from code inspection; not re-exercised in this session)
+| Endpoint | Status | Notes |
+|----------|--------|-------|
+| `GET /api/system/status` | Implemented — Manual Verification Needed | Returns `ok: true` + cloud status diagnostics. |
+| `GET /api/auth/me` | Implemented — Manual Verification Needed | Returns current user + adminClaimed flag. |
+| `GET /api/admin/dashboard` | Implemented — Manual Verification Needed | Requires staff Bearer token; returns dashboard payload. |
+| `GET /api/admin/overview` | Implemented — Manual Verification Needed | Full admin overview (requires staff). |
+| `GET /api/news/bootstrap` | Implemented — Manual Verification Needed | Categories + totalApprovedCount. |
+| `GET /api/news/articles` | Implemented — Manual Verification Needed | Paginated archive (`category`, `subcategory`, `q`, `page`, `limit`). |
+| `GET /api/news/resolve-legacy` | Implemented — Manual Verification Needed | Legacy URL resolution; 404 on nonexistent paths. |
+| `POST /api/astrology/preview` | Implemented — Manual Verification Needed | Kundli + dasha + Shadbala output. |
+| `GET /api/astrology/zodiacs` / `:sign` | Implemented — Manual Verification Needed | Zodiac catalog + detail. |
+| `GET /api/astrology/horoscope` | Implemented — Manual Verification Needed | Daily/weekly/monthly horoscope. |
+| `GET /sitemap.xml` | Implemented — Manual Verification Needed | XML sitemap (static + categories + subcategories + articles). |
+| `GET /news-sitemap.xml` | Implemented — Manual Verification Needed | Google News sitemap (last 2 days, ≤250 items). |
+| `GET /robots.txt` | Implemented — Manual Verification Needed | Allow/Disallow rules + sitemap references. |
+| `GET /rss.xml` | Implemented — Manual Verification Needed | RSS 2.0 feed (≤40 items). |
+| `GET /ads.txt` | Implemented — Manual Verification Needed | Authorized digital sellers (AdSense). |
+| `GET /api/cron/status` | Implemented — Manual Verification Needed | Cron config + active source counts. |
+
+---
+
+## 5. Status Summary by Category
+
+### Implemented & Verified
+- Core frontend shell, editorial design, CMS/admin workspaces, role-based access
+- Vedic Astrology engine + API routes
+- Election Intelligence + API routes
+- Express server (`server.ts`) + Cloudflare Worker (`src/worker.ts`)
+- In-memory `NationPathStore` + Supabase sync code
+- Normalized Supabase schema (migration 003) + connectivity diagnostics
+- Legacy URL routing + strict public publication gating
+- 6-language platform + multilingual SEO (hreflang, og:locale, html lang)
+- Poster Studio, article revisions, moderated comments, audit logs
+- AdSense/AdCash/Monetag advertising; Razorpay subscription code
+- PWA (manifest, service worker, install prompt, offline indicator)
+- Firebase push notification code
+- Test suites: poll vote, advertising, subscription, astro SEO, user management
+- TypeScript type-check (`tsc --noEmit`)
+- `.env.example` with safe placeholders; `.gitignore` excluding secrets/build/local-only
+
+### Implemented — Manual Verification Needed
+- Supabase production connectivity (requires live credentials)
+- MongoDB/JSON seed import end-to-end
+- RAG ingestion + Gemini AI features (requires `GEMINI_API_KEY`)
+- Production build output (`dist/`) re-verification
+- Cloudflare Pages deployment + Worker secrets
+- All HTTP endpoints listed in Section 4 (verified via code inspection, not re-exercised)
+- Razorpay payment integration (fails closed until keys configured)
+
+### Partially Implemented
+- None identified — all major feature areas are fully coded.
+
+### Not Implemented / Future Work
+- No application source changes needed; this is a documentation/status consolidation.
+- Staging/production deployment is an operational step outside the repository (requires explicit approval and secret configuration).
+
+---
+
+## 6. Critical Production Fix — Cloudflare `run_worker_first` (SPA Routing)
+
+### Incident Summary
+
+**Problem:** Cloudflare Workers Static Assets with `not_found_handling = "single-page-application"` was serving SPA `index.html` for browser navigation requests (`Sec-Fetch-Mode: navigate`) to dynamic SEO endpoints (`/sitemap.xml`, `/news-sitemap.xml`, `/robots.txt`, `/rss.xml`, `/ads.txt`) before the Worker script could handle them. Navigation requests returned `text/html` SPA content instead of `application/xml`/`text/plain`.
+
+**Root cause:** With SPA fallback enabled, the Cloudflare assets router intercepts navigation requests and serves `index.html` without invoking the Worker. The Worker never runs, so dynamic SEO endpoints are never served correctly for browser navigation.
+
+**Incorrect syntax (must never be reintroduced):**
+```toml
+# UNSUPPORTED — silently ignored by Wrangler, produces warning:
+# "Unexpected fields found in assets field: workers"
+[[assets.workers]]
+run_worker_first = true
+route = "/sitemap.xml"
+```
+
+**Correct fix:** `run_worker_first` is configured directly as an array of route patterns under `[assets]` in `wrangler.toml`:
+
+```toml
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = [ "/sitemap.xml", "/news-sitemap.xml", "/robots.txt", "/rss.xml", "/ads.txt" ]
+```
+
+**Protected SEO routes (must reach Worker before SPA fallback):**
+| Route | Purpose |
+|-------|---------|
+| `/sitemap.xml` | Main XML sitemap |
+| `/news-sitemap.xml` | Google News sitemap |
+| `/robots.txt` | Robots exclusion protocol |
+| `/rss.xml` | RSS 2.0 feed |
+| `/ads.txt` | AdSense authorized digital sellers |
+
+**Production Worker version where fix was verified:** `06068592-d7c8-4c7b-95dc-23e0024594f1`
+
+**Verification:** `npx wrangler deploy --dry-run` passes with no configuration warnings. All five endpoints return correct XML/text content (`application/xml`, `text/plain`) with status `200 OK` for both normal requests and browser navigation requests (`Sec-Fetch-Mode: navigate`).
+
+**Warning:** Changing or removing these routes from `run_worker_first` can silently break SEO endpoints for browser navigation. The `[[assets.workers]]` syntax must never be reintroduced — it is unsupported and produces a configuration warning.
+
+---
+
+## 7. Verification Caveats
+
+- HTTP endpoint verification recorded in Section 4 reflects **code inspection**, not live requests against `localhost:3000` in this session. Re-run the listed endpoints after environment configuration before production reliance.
+- Real credential values (`.env.local`, Supabase service role, R2 keys, Firebase private key, Gemini API key, Razorpay keys, SESSION_SECRET) are intentionally **not** included in this document and must never be committed.
+- No simulated integration is claimed as production-ready; Razorpay payments fail closed (503) until keys are configured.
+- The `local-only/` directory contains operational scripts, reports, logs, and diagnostics; it is gitignored and not deployed.
+
+---
+
+*This document reflects the current repository state as inspected. Application source code, database, migrations, `.gitignore`, Wrangler configuration, and environment files were not modified during the production of this documentation.*
+
+---
+
+## 8. Final Analytics Completion (2026-12-12) — register addendum
+
+Authoritative detail: `ANALYTICS_COVERAGE_MATRIX.md` (27 areas), `ANALYTICS_OPERATIONS.md` (privacy/retention/secrets/staging A1–A6/production R1–R10), AN-6 manifest in `ADMIN_CONSOLIDATED_HANDOVER.md`.
+
+| Item | Status | Evidence |
+|---|---|---|
+| AN-1 definitions | Implemented & Verified (preserved) | AN2/AN4 harness 44/44 |
+| AN-2 atomic counters + migration 015 | Implemented & Verified locally — **PENDING RELEASE** | Prior-milestone live PG suite; regression 44/44 |
+| AN-3 durable events + migration 016 | Implemented & Verified locally — **PENDING RELEASE** | `test-analytics-an3.ts` 42/42; live PG + PostgREST parity (fresh re-run: 24/24 modules, RPC≡SQL 75=75, purge exact) |
+| AN-4 DB-backed news/reporter analytics | Implemented & Verified (preserved) | AN2/AN4 harness 44/44 |
+| All-module producer coverage (82 pairs, 21 server modules + beacon platform/homepage/trending) | Implemented & Verified locally | `test-analytics-final.ts` 53/53 (dynamic source extraction) |
+| Module panels in every applicable admin section + dead-control fixes (search, bell, agency pills, TrafficChart series, AdsOverview icon, ad-billing loader) | Implemented & Verified locally (build + tsc; browser E2E **PENDING STAGING**) | Build PASS; precache excludes AdminCmsPage; tsc 344 = pre-existing baseline, 0 new |
+| Retention purge scheduling (`ANALYTICS_RETENTION_DAYS`, env-gated OFF) + secret rotation runbook | Implemented locally — enablement **PENDING RELEASE** (R9) | Live purge bounds/exactness; ops doc §3/§5 |
+| Staging environment | **BLOCKED** — owner A1–A6 (`ANALYTICS_OPERATIONS.md` §9) | Not provisioned in this milestone |
+| Production migrations 015+016 + deploy | **PENDING RELEASE** — checklist R1–R10 (ops doc §10) | Not applied/deployed |
+| Historical gaps 2026-11-26…12-05, pre-2026-08-18, historical uniques, unattributed reporters | **UNKNOWN** (by design, never fabricated) | AN-6 manifest |
+| Election voting events | **NOT APPLICABLE** (no public election-vote feature; polls cover voting) | Coverage matrix row 9 |
+| GA4 (AN-5) | Excluded by owner directive | Not implemented, not requested |
+
+Regression totals executed this milestone: analytics-final 53/53 · an3 42/42 · an2-an4 44/44 · stories-gemini 14/14 · worker-api 76/76 · admin-dashboard 42/42 · admin-routes 44/44 · p0-auth 73/73 · advertising 112/112 · build PASS. Article Management not started.

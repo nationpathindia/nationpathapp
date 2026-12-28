@@ -505,27 +505,12 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
           {/* 1. INTELLIGENCE CENTER — Central Command Dashboard */}
           {!view && section === "dashboard" && dashboard && overview && (
             <div className="space-y-6 md:space-y-8">
-              {/* A. Command Overview */}
-              <CommandOverview dashboard={dashboard} now={now} tzLabel={tzLabel} tz={tz} />
+              {/* A. Command Overview — Header + six KPI cards */}
+              <CommandOverview dashboard={dashboard} now={now} tzLabel={tzLabel} tz={tz} onRefresh={reloadAll} />
 
-              {/* B. Editorial Operations */}
-              <EditorialOperations
-                dashboard={dashboard}
-                onOpenPosts={() => setSection("posts")}
-                onOpenStories={() => setSection("stories")}
-                onOpenLive={() => setSection("live")}
-                onOpenPolls={() => setSection("polls")}
-              />
-
-              {/* C. Audience Traffic + Publishing + Category Performance */}
-              <section className="cms2-widget-card overflow-hidden">
-                <div className="cms2-widget-header">
-                  <div className="flex items-center gap-2">
-                    <BarChart3 size={16} className="text-[var(--cms2-primary)]" />
-                    <span className="cms2-section-heading">Audience Traffic</span>
-                  </div>
-                </div>
-                <div className="cms2-widget-body">
+              {/* Main: Audience Traffic + Publishing Cadence charts side by side */}
+              <section className="grid lg:grid-cols-12 gap-6">
+                <div className="lg:col-span-6 cms2-widget-card overflow-hidden">
                   <div className="cms2-chart-wrap">
                     <TrafficChart
                       data={dashboard.charts?.dailyViews ?? []}
@@ -534,39 +519,37 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
                     />
                   </div>
                 </div>
+                <div className="lg:col-span-6 cms2-widget-card overflow-hidden">
+                  <div className="cms2-chart-wrap">
+                    <PublishingTrend
+                      data={dashboard.charts?.publishingTrend ?? []}
+                      dailyData={dashboard.charts?.publishingDaily ?? []}
+                      lifetimeData={dashboard.charts?.publishingLifetime ?? []}
+                    />
+                  </div>
+                </div>
               </section>
 
+              {/* Lower: Latest Newsroom Dispatches + Newsroom Activity */}
               <section className="grid lg:grid-cols-12 gap-6">
-                <div className="lg:col-span-4 cms2-widget-card overflow-hidden">
-                  <div className="cms2-widget-header">
-                    <div className="flex items-center gap-2">
-                      <Layers size={16} className="text-[var(--cms2-primary)]" />
-                      <span className="cms2-section-heading">Publishing Activity</span>
-                    </div>
-                  </div>
-                  <div className="cms2-widget-body">
-                    <div className="cms2-chart-wrap">
-                      <PublishingTrend
-                        data={dashboard.charts?.publishingTrend ?? []}
-                        dailyData={dashboard.charts?.publishingDaily ?? []}
-                        lifetimeData={dashboard.charts?.publishingLifetime ?? []}
-                      />
-                    </div>
-                  </div>
+                <div className="lg:col-span-8">
+                  <NewsroomPanel latest={dashboard.latest} onSelectPost={() => setSection("posts")} onViewAll={() => setSection("posts")} />
                 </div>
-
-                <div className="lg:col-span-8 cms2-widget-card overflow-hidden">
-                  <div className="cms2-widget-header">
-                    <div className="flex items-center gap-2">
-                      <FolderOpen size={16} className="text-[var(--cms2-primary)]" />
-                      <span className="cms2-section-heading">Category Performance</span>
-                    </div>
-                  </div>
-                  <div className="cms2-widget-body p-0">
-                    <CategoryPerformance data={dashboard.charts?.categoryPerformance ?? []} />
-                  </div>
+                <div className="lg:col-span-4 space-y-6">
+                  <ActivityFeed activity={dashboard.activity} />
+                  <PollOverview poll={dashboard.poll} />
+                  <AstroStatus astro={dashboard.astro} />
                 </div>
               </section>
+
+              {/* Editorial Operations — quick queue actions */}
+              <EditorialOperations
+                dashboard={dashboard}
+                onOpenPosts={() => setSection("posts")}
+                onOpenStories={() => setSection("stories")}
+                onOpenLive={() => setSection("live")}
+                onOpenPolls={() => setSection("polls")}
+              />
 
               {/* D. Content Intelligence */}
               <ContentIntelligence
@@ -580,18 +563,6 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
                 dashboard={dashboard}
                 onOpenPosts={() => setSection("posts")}
               />
-
-              {/* Latest newsroom dispatches + activity + polls + astro (compact) */}
-              <section className="grid lg:grid-cols-12 gap-6">
-                <div className="lg:col-span-8">
-                  <NewsroomPanel latest={dashboard.latest} onSelectPost={() => setSection("posts")} />
-                </div>
-                <div className="lg:col-span-4 space-y-6">
-                  <ActivityFeed activity={dashboard.activity} />
-                  <PollOverview poll={dashboard.poll} />
-                  <AstroStatus astro={dashboard.astro} />
-                </div>
-              </section>
 
               {/* F. System Intelligence */}
               <SystemIntelligence system={dashboard.system} />
