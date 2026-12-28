@@ -1292,6 +1292,7 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
       DB: env.DB,
       ADMIN_TOKEN: env.ADMIN_TOKEN,
       SESSION_SECRET: env.SESSION_SECRET,
+      R2: env.R2,
     });
     if (d1Resp) return applyRequestCors(d1Resp, request, env);
   }

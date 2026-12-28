@@ -14,6 +14,7 @@ export interface D1ProductionEnv {
   DB: D1Database;
   ADMIN_TOKEN?: string;
   SESSION_SECRET?: string;
+  R2?: any;
 }
 
 export async function handleD1EdgeRequest(
@@ -43,7 +44,7 @@ export async function handleD1EdgeRequest(
 
   // Read API (all remaining domains)
   if (path.startsWith("/api/")) {
-    return await handleReadsApi(db, request, url, path, adminExpected, sessionSecret);
+    return await handleReadsApi(db, request, url, path, adminExpected, sessionSecret, env);
   }
 
   return null;
