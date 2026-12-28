@@ -7,10 +7,11 @@ export interface MonetagZone {
   readonly format: "vignette" | "inpage-push" | "popunder";
 }
 
-// Monetag advertising zones — restored per final policy.
-// - Vignette (12461307): DISABLED (full-screen interruption).
-// - Inpage-push (12461306): LIMITED ENABLED (push notification, opt-in only).
-// - Popunder (12461300): LIMITED ENABLED (gated behind 24h frequency cap).
+// Monetag advertising zones — agreed policy.
+// - Vignette (12461307): OFF permanently — full-screen interruption disabled.
+// - Inpage-push (12461306): ON with explicit user opt-in and provider-supported frequency limits.
+// - Popunder / OnClick (12461300): ON, max one impression per session and 24-hour cooldown.
+// - Banner / native: handled by Adsterra (ON), no separate Monetag banner zone.
 export const MONETAG_ZONES: MonetagZone[] = [
   { zoneId: "12461306", src: "https://nap5k.com/tag.min.js", format: "inpage-push" },
   { zoneId: "12461300", src: "", format: "popunder" },
@@ -47,13 +48,14 @@ const loadedZones = new Set<string>();
 const POPUNDER_STORAGE_KEY = "np_popunder_last_shown";
 const POPUNDER_TTL_MS = 24 * 3600_000;
 
-function canShowPopunder(): boolean {
+function hasSeenPopunderToday(): boolean {
   if (typeof localStorage === "undefined") return false;
   try {
-    const last = localStorage.getItem(POPUNDER_STORAGE_KEY);
-    if (!last) return true;
-    const elapsed = Date.now() - Number(last);
-    return elapsed >= POPUNDER_TTL_MS;
+    const raw = localStorage.getItem(POPUNDER_STORAGE_KEY);
+    if (!raw) return false;
+    const lastShown = Number(raw);
+    if (!Number.isFinite(lastShown)) return false;
+    return Date.now() - lastShown < POPUNDER_TTL_MS;
   } catch {
     return false;
   }
@@ -64,12 +66,9 @@ function markPopunderShown(): void {
   try {
     localStorage.setItem(POPUNDER_STORAGE_KEY, String(Date.now()));
   } catch {
-    // ignore
+    // localStorage unavailable or quota exceeded; frequency cap degrades to
+    // session-only (module-level guard still limits to one per SPA session).
   }
-}
-
-function hasSeenPopunderToday(): boolean {
-  return !canShowPopunder();
 }
 
 function isExcludedRoute(route: string): boolean {
@@ -90,7 +89,7 @@ function scriptId(zoneId: string) {
   return `monetag-zone-${zoneId}`;
 }
 
-function injectZoneTag(zone: MonetagZone, injectedRef: React.MutableRefObject<Record<string, HTMLScriptElement | null>>) {
+function injectZoneTag(zone: MonetagZone, injectedRef: React.MutableRefObject<Record<string, HTMLScriptElement | null>>): void {
   const id = scriptId(zone.zoneId);
   if (document.getElementById(id)) return;
   if (loadedZones.has(zone.zoneId)) return;
@@ -101,24 +100,17 @@ function injectZoneTag(zone: MonetagZone, injectedRef: React.MutableRefObject<Re
   // Popunder zone: gated behind 24-hour frequency cap and requires non-empty src.
   if (zone.format === "popunder") {
     if (hasSeenPopunderToday()) return;
-    if (!canShowPopunder()) return;
     if (!zone.src) return;
+    markPopunderShown();
   }
 
   const script = document.createElement("script");
   script.id = id;
   script.async = true;
   script.src = zone.src;
-  if (zone.format === "inpage-push") {
-    script.setAttribute("data-zone", zone.zoneId);
-  }
   document.body.appendChild(script);
   loadedZones.add(zone.zoneId);
   injectedRef.current[zone.zoneId] = script;
-
-  if (zone.format === "popunder") {
-    markPopunderShown();
-  }
 }
 
 export function MonetagZoneLoader() {
@@ -143,7 +135,7 @@ export function MonetagZoneLoader() {
     });
 
     return () => {
-      // Cleanup on unmount/navigation
+      // Cleanup on unmount/navigation — zones are re-injected on next route.
     };
   }, [clean, excluded]);
 

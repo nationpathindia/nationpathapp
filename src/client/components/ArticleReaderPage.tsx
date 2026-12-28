@@ -690,6 +690,11 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
     showToast("Article link copied to clipboard.");
   };
 
+  const shareOnFacebook = () => {
+    const url = window.location.href;
+    window.open(`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(url)}`, "_blank", "noopener,noreferrer");
+  };
+
   const toggleBookmark = async () => {
     if (!user || !token) {
       setAuthModalOpen(true);
@@ -867,6 +872,15 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
           >
             <Share2 size={14} />
             Copy Link
+          </button>
+
+          <button
+            type="button"
+            onClick={shareOnFacebook}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E7DFD2] bg-white text-xs font-semibold text-[#111111] hover:border-[#163C80]"
+          >
+            <Share2 size={14} />
+            Share on Facebook
           </button>
         </div>
       </div>
