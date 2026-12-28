@@ -23,7 +23,7 @@ const PORTAL_SOCIAL_LINKS = [
   {
     id: "facebook",
     label: "Facebook",
-    href: "https://www.facebook.com/profile.php?id=61587529251948",
+    href: "https://www.facebook.com/p/Nation-Path-61591470904979/",
     icon: Facebook,
   },
   {

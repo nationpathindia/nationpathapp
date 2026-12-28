@@ -1,6 +1,26 @@
-import React, { useState } from "react";
-import { Activity, BarChart3, CheckCircle2, Eye, Newspaper, Radio, Sparkles, TrendingUp, Vote } from "lucide-react";
+import React, { useState, useEffect, useRef } from "react";
+import {
+  Activity,
+  ArrowDownRight,
+  ArrowUpRight,
+  BarChart3,
+  CheckCircle2,
+  CloudUpload,
+  Clock,
+  Database,
+  Eye,
+  Loader2,
+  Newspaper,
+  Radio,
+  Scale,
+  ShieldCheck,
+  Sparkles,
+  Users,
+  Vote,
+} from "lucide-react";
 import type { ActivityItem, Article, Poll } from "../../shared/types";
+import { safeDate } from "../utils/seo";
+import "./admin-cms-2.0.css";
 
 export interface DashboardPayload {
   success: boolean;
@@ -10,16 +30,23 @@ export interface DashboardPayload {
     pendingArticles: number;
     breakingCount: number;
     totalViews: number;
-    totalUsers: number;
-    proSubscribers: number;
-    totalRevenueInr: number;
+    totalUsers: number | null;
+    proSubscribers: number | null;
+    totalRevenueInr: number | null;
     activeAds: number;
     adViews: number;
     adClicks: number;
     liveEventsCount: number;
     storiesCount: number;
-    newsletterCount: number;
-    openGrievances: number;
+    newsletterCount: number | null;
+    openGrievances: number | null;
+    pollsCount?: number;
+    /** Approved articles whose published_at is now-or-earlier and not future-scheduled (trashed excluded). */
+    publishedToday?: number;
+    /** Approved articles scheduled for a future publish time (overlay, not counted as published). */
+    scheduledArticles?: number;
+    /** Last-updated timestamp for the KPI snapshot (UTC ISO string). */
+    generatedAt: string | null;
   };
   latest: Article[];
   top: Article[];
@@ -58,32 +85,139 @@ export interface DashboardPayload {
   };
 }
 
-export function StatsGrid({ stats }: { stats: DashboardPayload["stats"] }) {
-  const cards = [
-    { label: "Published Articles", value: stats.approvedArticles.toLocaleString("en-IN"), sub: `${stats.pendingArticles} pending review`, icon: <Newspaper size={16} /> },
-    { label: "Total Readership", value: stats.totalViews.toLocaleString("en-IN"), sub: `${stats.breakingCount} breaking/flash active`, icon: <Eye size={16} /> },
-    { label: "Registered & Pro Users", value: stats.totalUsers.toLocaleString("en-IN"), sub: `${stats.proSubscribers} Pro active · ₹${stats.totalRevenueInr.toLocaleString("en-IN")}`, icon: <TrendingUp size={16} /> },
-    { label: "Stories, Live & Polls", value: `${stats.storiesCount + stats.liveEventsCount}`, sub: `${stats.newsletterCount} newsletter · ${stats.openGrievances} open tickets`, icon: <Radio size={16} /> },
-  ];
-
+/* ------------------------------------------------------------------ */
+/*  StatCard — premium KPI card                                       */
+/* ------------------------------------------------------------------ */
+export function StatCard({
+  label,
+  value,
+  sub,
+  icon,
+  trend,
+  trendLabel,
+  className = "",
+  onClick,
+}: {
+  label: string;
+  value: string;
+  sub: string;
+  icon: React.ReactNode;
+  trend?: number;
+  trendLabel?: string;
+  className?: string;
+  onClick?: () => void;
+}) {
+  const isPositive = trend !== undefined && trend > 0;
+  const isNegative = trend !== undefined && trend < 0;
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-      {cards.map((c) => (
-        <div key={c.label} className="admin-card p-5 space-y-2">
-          <div className="flex items-center justify-between text-xs font-semibold text-[var(--admin-text-muted)]">
-            <span>{c.label}</span>
-            <span className="text-[var(--admin-primary)]">{c.icon}</span>
-          </div>
-          <p className="font-mono text-2xl sm:text-3xl font-bold text-[var(--admin-text)] tabular-nums">
-            {c.value}
-          </p>
-          <p className="text-xs text-[var(--admin-text-secondary)]">{c.sub}</p>
-        </div>
-      ))}
+    <div
+      className={`cms2-kpi-card ${className} cursor-pointer ${onClick ? "hover:bg-[var(--cms2-surface-hover)] hover:border-[var(--cms2-border-strong)] transition" : ""}`}
+      onClick={onClick}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick?.(); } }}
+    >
+      <div className="flex flex-col gap-1 min-w-0">
+        <p className="cms2-kpi-label">{label}</p>
+        <p className="cms2-kpi-value font-mono tabular-nums">{value}</p>
+        {sub && <p className="text-[11px] cms2-text-muted leading-none">{sub}</p>}
+        <span
+          className={`cms2-kpi-trend ${trend === undefined ? "neutral" : isPositive ? "up" : isNegative ? "down" : "neutral"}`}
+        >
+          {trend === undefined ? "—" : isPositive ? <ArrowUpRight size={10} className="shrink-0" /> : isNegative ? <ArrowDownRight size={10} className="shrink-0" /> : "—"}
+          {trend !== undefined && <span>{Math.abs(trend).toFixed(1)}%</span>}
+          {trend !== undefined && trendLabel && <span className="ml-1 text-[10px]">{trendLabel}</span>}
+        </span>
+      </div>
+      <div className="cms2-kpi-icon shrink-0">{icon}</div>
     </div>
   );
 }
 
+/* ------------------------------------------------------------------ */
+/*  StatsGrid                                                         */
+/* ------------------------------------------------------------------ */
+export function StatsGrid({ stats }: { stats: DashboardPayload["stats"] }) {
+  const cards = [
+    {
+      label: "Approved Articles",
+      value: stats.approvedArticles.toLocaleString("en-IN"),
+      sub: `${stats.pendingArticles} pending review · trashed excluded from published counts`,
+      icon: <Newspaper size={16} />,
+      trend: stats.totalArticles > 0 ? ((stats.approvedArticles / stats.totalArticles) * 100 - 100) : 0,
+      trendLabel: "approval rate",
+    },
+    {
+      label: "Published Today",
+      value: (stats.publishedToday ?? 0).toLocaleString("en-IN"),
+      sub: "Approved + published now (not future-scheduled) · IST day",
+      icon: <CheckCircle2 size={16} />,
+    },
+    {
+      label: "Scheduled / Future",
+      value: (stats.scheduledArticles ?? 0).toLocaleString("en-IN"),
+      sub: "Approved but scheduled to publish later · overlay only",
+      icon: <Clock size={16} />,
+    },
+    {
+      label: "Total Readership",
+      value: stats.totalViews.toLocaleString("en-IN"),
+      sub: `${stats.breakingCount} breaking/flash active · cumulative article views (all-time)`,
+      icon: <Eye size={16} />,
+    },
+    {
+      label: "Registered & Pro Users",
+      value: stats.totalUsers != null ? stats.totalUsers.toLocaleString("en-IN") : "—",
+      sub: `All registered accounts · ${stats.proSubscribers != null ? stats.proSubscribers : "—"} Pro · ${stats.totalRevenueInr != null ? `₹${stats.totalRevenueInr.toLocaleString("en-IN")}` : "—"}`,
+      icon: <Users size={16} />,
+    },
+    {
+      label: "Stories, Live & Polls",
+      value: `${stats.storiesCount + stats.liveEventsCount + (stats.pollsCount || 0)}`,
+      sub: `${stats.newsletterCount != null ? stats.newsletterCount : "—"} newsletter · ${stats.openGrievances != null ? stats.openGrievances : "—"} tickets`,
+      icon: <Radio size={16} />,
+    },
+  ];
+
+  return (
+    <>
+      <div className="cms2-metric-grid">
+        {cards.map((c) => (
+          <StatCard key={c.label} {...c} />
+        ))}
+      </div>
+      {stats.generatedAt && (
+        <p className="text-[10px] text-[var(--admin-text-muted)] mt-2">
+          KPI snapshot last updated: <span className="font-mono text-[var(--admin-text)]">{new Date(stats.generatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST</span> (values computed live from the store; not cached).
+        </p>
+      )}
+    </>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Chart helpers                                                     */
+/* ------------------------------------------------------------------ */
+export function normalizeChartPoints<T extends Record<string, unknown>>(data: unknown, field: string): T[] {
+  if (!Array.isArray(data)) return [];
+  return data.filter(
+    (p) => !!p && typeof p === "object" && typeof (p as Record<string, unknown>)[field] === "number" && Number.isFinite((p as Record<string, unknown>)[field] as number)
+  ) as T[];
+}
+
+function emptyWidget(title: string, desc: string, icon: React.ReactNode) {
+  return (
+    <div className="cms2-empty-state">
+      <div className="cms2-empty-icon">{icon}</div>
+      <h4 className="cms2-empty-title">{title}</h4>
+      <p className="cms2-empty-desc">{desc}</p>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  TrafficChart — line / area chart                                  */
+/* ------------------------------------------------------------------ */
 export function TrafficChart({
   data,
   data90,
@@ -93,54 +227,86 @@ export function TrafficChart({
   data90: Array<{ label: string; views: number }>;
   lifetimeData: Array<{ label: string; views: number }>;
 }) {
-  const [range, setRange] = useState<"7d" | "90d" | "lifetime">("7d");
-  const series = range === "90d" ? data90 : range === "lifetime" ? lifetimeData : data;
-  const maxVal = Math.max(1, ...series.map((d) => d.views));
+  const [range, setRange] = useState<"24h" | "7d" | "90d" | "lifetime">("24h");
+  const rawSeries = range === "90d" ? data90 : range === "lifetime" ? lifetimeData : data;
+  const series = normalizeChartPoints<{ label: string; views: number }>(rawSeries, "views");
 
   return (
-    <div className="admin-card p-5 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <section className="cms2-widget-card">
+      <div className="cms2-widget-header cms2-flex-between cms2-gap-2">
         <div>
-          <h3 className="text-sm font-bold text-[var(--admin-text)]">Audience Traffic Velocity</h3>
-          <p className="text-xs text-[var(--admin-text-muted)]">Verified article read impressions</p>
+          <h3 className="cms2-widget-title">Audience Traffic</h3>
+          <p className="text-[11px] cms2-text-muted">Verified article read impressions</p>
         </div>
-        <div className="flex gap-1 p-1 rounded-lg bg-slate-100">
-          {(["7d", "90d", "lifetime"] as const).map((r) => (
+        <div className="cms2-range-toggle">
+          {(["24h", "7d", "90d", "lifetime"] as const).map((r) => (
             <button
               key={r}
               type="button"
               onClick={() => setRange(r)}
-              className={`px-2.5 py-1 text-xs font-medium rounded-md transition whitespace-nowrap shrink-0 ${
-                range === r ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
-              }`}
+              className={`cms2-range-btn ${range === r ? "active" : ""}`}
             >
-              {r === "7d" ? "7 Days" : r === "90d" ? "90 Days" : "Lifetime"}
+              {r === "24h" ? "24 Hours" : r === "7d" ? "7 Days" : r === "90d" ? "90 Days" : "Lifetime"}
             </button>
           ))}
         </div>
       </div>
-
-      <div className="grid grid-cols-7 gap-2 items-end h-40 pt-4">
-        {series.slice(0, 7).map((pt) => {
-          const h = Math.max(10, Math.round((pt.views / maxVal) * 100));
-          return (
-            <div key={pt.label} className="flex flex-col items-center gap-1.5 h-full justify-end">
-              <span className="font-mono text-[10px] text-[var(--admin-text-muted)] tabular-nums">
-                {pt.views >= 1000 ? `${(pt.views / 1000).toFixed(1)}k` : pt.views}
-              </span>
-              <div
-                className="w-full max-w-[36px] rounded-t-md bg-[var(--admin-primary)] transition-all"
-                style={{ height: `${h}%` }}
-              />
-              <span className="text-[11px] font-medium text-[var(--admin-text-secondary)]">{pt.label}</span>
+      <div className="cms2-widget-body">
+        {series.length === 0 ? (
+          emptyWidget("No traffic data", "No audience traffic recorded for this range yet.", <BarChart3 size={30} />)
+        ) : (
+          <>
+            <div className="cms2-chart-wrap" role="img" aria-label={`Traffic chart for ${range}`}>
+              <svg width="100%" height="100%" viewBox="0 0 520 260" preserveAspectRatio="none">
+                <defs>
+                  <linearGradient id="traffic-gradient" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stopColor="var(--cms2-primary)" stopOpacity="0.35" />
+                    <stop offset="100%" stopColor="var(--cms2-primary)" stopOpacity="0" />
+                  </linearGradient>
+                </defs>
+                <polyline
+                  fill="none"
+                  stroke="var(--cms2-primary)"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  points={series.map((_, i) => `${56 + (i / Math.max(1, series.length - 1)) * 440},${216 - (series[i].views / Math.max(1, Math.max(...series.map((d) => d.views)))) * 170}`).join(" ")}
+                />
+                <path
+                  fill="url(#traffic-gradient)"
+                  stroke="none"
+                  points={[
+                    `56,216`,
+                    ...series.map((d, i) => `${56 + (i / Math.max(1, series.length - 1)) * 440},${216 - (d.views / Math.max(1, Math.max(...series.map((x) => x.views)))) * 170}`),
+                    `496,216`,
+                  ].join(" ")}
+                />
+                {series.map((d, i) => (
+                  <circle
+                    key={i}
+                    cx={56 + (i / Math.max(1, series.length - 1)) * 440}
+                    cy={216 - (d.views / Math.max(1, Math.max(...series.map((x) => x.views)))) * 170}
+                    r={3}
+                    fill="var(--cms2-primary)"
+                  />
+                ))}
+              </svg>
             </div>
-          );
-        })}
+            <div className="flex flex-wrap items-center justify-between gap-3 mt-3 text-xs cms2-text-muted">
+              <span>Total: <strong className="cms2-font-mono tabular-nums">{series.reduce((s, d) => s + d.views, 0).toLocaleString("en-IN")}</strong></span>
+              <span>Avg: <strong className="cms2-font-mono tabular-nums">{Math.round(series.reduce((s, d) => s + d.views, 0) / series.length).toLocaleString("en-IN")}</strong></span>
+              <span>Peak: <strong className="cms2-font-mono tabular-nums text-[var(--cms2-primary)]">{Math.max(...series.map((d) => d.views)).toLocaleString("en-IN")}</strong></span>
+            </div>
+          </>
+        )}
       </div>
-    </div>
+    </section>
   );
 }
 
+/* ------------------------------------------------------------------ */
+/*  PublishingTrend — bar chart                                       */
+/* ------------------------------------------------------------------ */
 export function PublishingTrend({
   data,
   dailyData,
@@ -151,90 +317,138 @@ export function PublishingTrend({
   lifetimeData: Array<{ label: string; count: number }>;
 }) {
   const [range, setRange] = useState<"weekly" | "daily" | "lifetime">("weekly");
-  const series = range === "daily" ? dailyData : range === "lifetime" ? lifetimeData : data;
-  const maxVal = Math.max(1, ...series.map((d) => d.count));
+  const rawSeries = range === "daily" ? dailyData : range === "lifetime" ? lifetimeData : data;
+  const series = normalizeChartPoints<{ label: string; count: number }>(rawSeries, "count");
 
   return (
-    <div className="admin-card p-5 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <section className="cms2-widget-card">
+      <div className="cms2-widget-header cms2-flex-between cms2-gap-2">
         <div>
-          <h3 className="text-sm font-bold text-[var(--admin-text)]">Newsroom Publishing Cadence</h3>
-          <p className="text-xs text-[var(--admin-text-muted)]">Approved dispatches across desks</p>
+          <h3 className="cms2-widget-title">Publishing Cadence</h3>
+          <p className="text-[11px] cms2-text-muted">Approved dispatches across desks</p>
         </div>
-        <div className="flex gap-1 p-1 rounded-lg bg-slate-100">
+        <div className="cms2-range-toggle">
           {(["weekly", "daily", "lifetime"] as const).map((r) => (
             <button
               key={r}
               type="button"
               onClick={() => setRange(r)}
-              className={`px-2.5 py-1 text-xs font-medium rounded-md transition whitespace-nowrap shrink-0 ${
-                range === r ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
-              }`}
+              className={`cms2-range-btn ${range === r ? "active" : ""}`}
             >
               {r === "weekly" ? "7 Days" : r === "daily" ? "Daily" : "Annual"}
             </button>
           ))}
         </div>
       </div>
-
-      <div className="space-y-2.5 pt-1">
-        {series.map((pt) => {
-          const pct = Math.max(8, Math.round((pt.count / maxVal) * 100));
-          return (
-            <div key={pt.label} className="grid grid-cols-12 items-center gap-3 text-xs">
-              <span className="col-span-2 font-medium text-[var(--admin-text-secondary)]">{pt.label}</span>
-              <div className="col-span-8 h-2.5 rounded-full bg-slate-100 overflow-hidden">
-                <div className="h-full rounded-full bg-[#EA661B]" style={{ width: `${pct}%` }} />
-              </div>
-              <span className="col-span-2 text-right font-mono font-semibold text-[var(--admin-text)] tabular-nums">
-                {pt.count}
-              </span>
+      <div className="cms2-widget-body">
+        {series.length === 0 ? (
+          emptyWidget("No publishing data", "No publishing activity recorded for this range yet.", <BarChart3 size={30} />)
+        ) : (
+          <>
+            <div className="cms2-chart-wrap" role="img" aria-label={`Publishing chart for ${range}`}>
+              <svg width="100%" height="100%" viewBox="0 0 520 260" preserveAspectRatio="none">
+                {series.map((d, i) => {
+                  const maxVal = Math.max(1, ...series.map((x) => x.count));
+                  const barW = 34;
+                  const gap = 12;
+                  const x = 44 + i * (barW + gap);
+                  const h = Math.max(6, (d.count / maxVal) * 160);
+                  return (
+                    <g key={i}>
+                      <rect
+                        x={x}
+                        y={216 - h}
+                        width={barW}
+                        height={h}
+                        fill="var(--cms2-primary)"
+                        rx={3}
+                        role="img"
+                        aria-label={`${d.label}: ${d.count} articles`}
+                      />
+                    </g>
+                  );
+                })}
+              </svg>
             </div>
-          );
-        })}
+            <div className="flex flex-wrap items-center justify-between gap-3 mt-3 text-xs cms2-text-muted">
+              <span>Total: <strong className="cms2-font-mono tabular-nums">{series.reduce((s, d) => s + d.count, 0)}</strong></span>
+              <span>Avg: <strong className="cms2-font-mono tabular-nums">{Math.round(series.reduce((s, d) => s + d.count, 0) / series.length)}</strong> / period</span>
+              <span>Peak: <strong className="cms2-font-mono tabular-nums text-[var(--cms2-primary)]">{Math.max(...series.map((d) => d.count))}</strong></span>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-[11px] cms2-text-muted">
+              {series.map((d) => (
+                <span key={d.label} className="flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full shrink-0" style={{ background: "var(--cms2-primary)" }} />
+                  {d.label}
+                </span>
+              ))}
+            </div>
+          </>
+        )}
       </div>
-    </div>
+    </section>
   );
 }
 
+/* ------------------------------------------------------------------ */
+/*  CategoryPerformance — horizontal performance section              */
+/* ------------------------------------------------------------------ */
 export function CategoryPerformance({
   data,
 }: {
   data: Array<{ name: string; slug: string; articles: number; views: number; color: string }>;
 }) {
-  const maxViews = Math.max(1, ...data.map((d) => d.views));
+  const safeData = (Array.isArray(data) ? data : [])
+    .filter((d) => !!d && typeof d.views === "number" && Number.isFinite(d.views) && typeof d.articles === "number" && Number.isFinite(d.articles))
+    .slice(0, 6);
+  const maxArticles = Math.max(1, ...safeData.map((d) => d.articles));
+  const totalViews = safeData.reduce((sum, d) => sum + d.views, 0);
+  const totalArticles = safeData.reduce((sum, d) => sum + d.articles, 0);
+
   return (
-    <div className="admin-card p-5 space-y-4">
-      <div className="flex items-center justify-between">
+    <section className="cms2-widget-card">
+      <div className="cms2-widget-header cms2-flex-between cms2-gap-2">
         <div>
-          <h3 className="text-sm font-bold text-[var(--admin-text)]">Desk & Category Performance</h3>
-          <p className="text-xs text-[var(--admin-text-muted)]">Article volume vs cumulative audience reads</p>
+          <h3 className="cms2-widget-title">Desk & Category Performance</h3>
+          <p className="text-[11px] cms2-text-muted">Article volume vs cumulative audience reads</p>
         </div>
-        <BarChart3 size={16} className="text-[var(--admin-primary)]" />
+        <BarChart3 size={15} className="text-[var(--cms2-primary)]" />
       </div>
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        {data.map((cat) => (
-          <div key={cat.slug} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-[var(--admin-text)]">{cat.name}</span>
-              <span className="font-mono text-[var(--admin-text-muted)] tabular-nums">{cat.articles} posts</span>
+      <div className="cms2-widget-body">
+        {safeData.length === 0 ? (
+          emptyWidget("No category data", "No category performance data available.", <BarChart3 size={30} />)
+        ) : (
+          <>
+            <div className="space-y-2.5">
+              {safeData.map((cat) => (
+                <div key={cat.slug} className="group">
+                  <div className="flex items-center justify-between text-xs mb-1">
+                    <span className="font-semibold text-[var(--cms2-heading)] truncate">{cat.name}</span>
+                    <span className="cms2-font-mono text-xs tabular-nums">{cat.views.toLocaleString("en-IN")} views</span>
+                  </div>
+                  <div className="h-2 rounded-full border border-[var(--cms2-border)] overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all duration-300"
+                      style={{ width: `${Math.max(4, Math.round((cat.articles / maxArticles) * 100))}%`, background: cat.color }}
+                    />
+                  </div>
+                  <p className="text-[11px] cms2-font-mono cms2-text-muted tabular-nums">{cat.articles} articles</p>
+                </div>
+              ))}
             </div>
-            <div className="h-1.5 rounded-full bg-slate-200 overflow-hidden">
-              <div
-                className="h-full rounded-full"
-                style={{ width: `${Math.max(8, Math.round((cat.views / maxViews) * 100))}%`, background: cat.color }}
-              />
+            <div className="pt-3 border-t border-[var(--cms2-border)] flex items-center justify-between text-xs cms2-text-muted">
+              <span>Total: <strong className="cms2-font-mono tabular-nums">{totalArticles}</strong> articles · <strong className="cms2-font-mono tabular-nums">{totalViews.toLocaleString("en-IN")}</strong> views</span>
             </div>
-            <p className="font-mono text-xs font-semibold text-[var(--admin-primary)] tabular-nums">
-              {cat.views.toLocaleString("en-IN")} views
-            </p>
-          </div>
-        ))}
+          </>
+        )}
       </div>
-    </div>
+    </section>
   );
 }
 
+/* ------------------------------------------------------------------ */
+/*  NewsroomPanel — latest published articles                         */
+/* ------------------------------------------------------------------ */
 export function NewsroomPanel({
   latest,
   onSelectPost,
@@ -242,168 +456,955 @@ export function NewsroomPanel({
   latest: Article[];
   onSelectPost?: (article: Article) => void;
 }) {
+  const sorted = [...latest]
+    .sort((a, b) => new Date(b.publishedAt || 0).getTime() - new Date(a.publishedAt || 0).getTime())
+    .slice(0, 10);
+
+  const thumbFor = (art: Article): string | null => art.primaryImage || (art.images.length ? art.images[0] : null) || null;
+
   return (
-    <div className="admin-card p-5 space-y-4">
-      <div className="flex items-center justify-between">
+    <section className="cms2-widget-card">
+      <div className="cms2-widget-header cms2-flex-between cms2-gap-2">
         <div>
-          <h3 className="text-sm font-bold text-[var(--admin-text)]">Latest Newsroom Dispatches</h3>
-          <p className="text-xs text-[var(--admin-text-muted)]">Real-time queue across India, Politics, Economy, Tech & Astro</p>
+          <h3 className="cms2-widget-title">Latest Newsroom Dispatches</h3>
+          <p className="text-[11px] cms2-text-muted">Real-time queue across desks</p>
         </div>
       </div>
-
-      <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse text-xs sm:text-sm">
-          <thead>
-            <tr className="border-b border-slate-200 text-xs uppercase text-[var(--admin-text-muted)]">
-              <th className="py-2.5 pr-4">Headline</th>
-              <th className="py-2.5 pr-4">Desk</th>
-              <th className="py-2.5 pr-4">Status</th>
-              <th className="py-2.5 text-right">Reads</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {latest.slice(0, 8).map((art) => (
-              <tr
-                key={art.id}
-                onClick={() => onSelectPost?.(art)}
-                className="hover:bg-slate-50 cursor-pointer transition"
-              >
-                <td className="py-3 pr-4 font-medium text-[var(--admin-text)] max-w-md truncate">
-                  {art.title}
-                </td>
-                <td className="py-3 pr-4 text-xs text-[var(--admin-text-secondary)] whitespace-nowrap">
-                  {art.category?.name || "News"}
-                </td>
-                <td className="py-3 pr-4 text-xs font-semibold whitespace-nowrap">
-                  <span className={art.status === "approved" ? "text-[#16a34a]" : "text-[#d97706]"}>
-                    {art.status.toUpperCase()}
-                    {art.breaking ? " · BREAKING" : ""}
-                  </span>
-                </td>
-                <td className="py-3 text-right font-mono text-xs tabular-nums text-[var(--admin-text)]">
-                  {art.views.toLocaleString("en-IN")}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-
-export function ActivityFeed({ activity }: { activity: ActivityItem[] }) {
-  return (
-    <div className="admin-card p-5 space-y-3">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-bold text-[var(--admin-text)]">Newsroom Activity</h3>
-        <Activity size={15} className="text-[var(--admin-primary)]" />
-      </div>
-      <div className="space-y-3">
-        {activity.slice(0, 5).map((a) => (
-          <div key={a.id} className="text-xs border-b border-slate-100 last:border-0 pb-2.5 last:pb-0">
-            <p className="text-[var(--admin-text)]">
-              <strong>{a.actor}</strong> {a.action} <span className="text-[var(--admin-primary)]">{a.target}</span>
-            </p>
-            <span className="font-mono text-[11px] text-[var(--admin-text-muted)]">
-              {new Date(a.timestamp).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })} IST
-            </span>
+      <div className="cms2-widget-body">
+        {sorted.length === 0 ? (
+          emptyWidget("No articles yet", "There are no published articles to display.", <Newspaper size={30} />)
+        ) : (
+          <div className="cms2-table-wrap">
+            <table className="cms2-data-table text-xs sm:text-sm">
+              <thead>
+                <tr>
+                  <th style={{ width: 48 }}>Thumb</th>
+                  <th>Headline</th>
+                  <th className="pr-4">Desk</th>
+                  <th className="pr-4">Author</th>
+                  <th className="pr-4">Date</th>
+                  <th className="text-right">Views</th>
+                  <th style={{ width: 56 }}></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {sorted.map((art) => (
+                  <tr key={art.id} className="group hover:bg-[var(--cms2-surface-hover)] transition">
+                    <td className="pr-2">
+                      {thumbFor(art) ? (
+                        <img className="cms2-table-thumb" src={thumbFor(art)!} alt="" />
+                      ) : (
+                        <div className="cms2-image-thumb-missing">—</div>
+                      )}
+                    </td>
+                    <td className="pr-4">
+                      <a href={`/news/${art.category?.slug || "india"}/${art.slug}`} target="_blank" rel="noreferrer" className="cms2-table-headline block">
+                        {art.title}
+                      </a>
+                      {art.excerpt && <p className="cms2-table-excerpt">{art.excerpt}</p>}
+                      <span className="text-[10px] cms2-text-muted">{art.category?.name || "News"}</span>
+                    </td>
+                    <td className="pr-4 cms2-font-mono text-[11px]">{art.authorName || "—"}</td>
+                    <td className="pr-4 cms2-font-mono text-[11px] cms2-text-muted">
+                      {art.publishedAt ? safeDate(art.publishedAt)?.toLocaleDateString("en-IN", { day: "2-digit", month: "short" }) : "—"}
+                    </td>
+                    <td className="text-right cms2-font-mono text-[11px] tabular-nums">{art.views.toLocaleString("en-IN")}</td>
+                    <td className="cms2-table-actions">
+                      <a
+                        href={`/news/${art.category?.slug || "india"}/${art.slug}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={(e) => {
+                          onSelectPost?.(art);
+                          e.preventDefault();
+                        }}
+                        className="cms2-action-btn view"
+                      >
+                        View
+                      </a>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-        ))}
+        )}
       </div>
-    </div>
+    </section>
   );
 }
 
+/* ------------------------------------------------------------------ */
+/*  ActivityFeed — newsroom activity                                  */
+/* ------------------------------------------------------------------ */
+export function ActivityFeed({ activity }: { activity: ActivityItem[] }) {
+  const items = activity.slice(0, 10);
+
+  return (
+    <section className="cms2-widget-card">
+      <div className="cms2-widget-header cms2-flex-between cms2-gap-2">
+        <h3 className="cms2-widget-title">Newsroom Activity</h3>
+        <Activity size={15} className="text-[var(--cms2-primary)]" />
+      </div>
+      <div className="cms2-widget-body">
+        {items.length === 0 ? (
+          emptyWidget("No recent activity", "No newsroom activity recorded yet.", <Activity size={30} />)
+        ) : (
+          <div className="space-y-3">
+            {items.map((a) => (
+              <div key={a.id} className="text-xs border-b border-[var(--cms2-border)] last:border-0 pb-2.5 last:pb-0 flex items-start gap-2">
+                <div className="w-2 h-2 rounded-full bg-[var(--cms2-primary)] mt-2 shrink-0" />
+                <div className="flex-1 min-w-0">
+                  <p className="text-[var(--cms2-heading)]">
+                    <strong>{a.actor}</strong> {a.action} <span className="text-[var(--cms2-primary)]">{a.target}</span>
+                  </p>
+                  <span className="cms2-font-mono text-[11px] cms2-text-muted">
+                    {new Date(a.timestamp).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })} IST
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  PollOverview                                                      */
+/* ------------------------------------------------------------------ */
 export function PollOverview({ poll }: { poll?: DashboardPayload["poll"] }) {
   return (
-    <div className="admin-card p-5 space-y-3">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-bold text-[var(--admin-text)]">Active Reader Poll</h3>
+    <section className="cms2-widget-card">
+      <div className="cms2-widget-header cms2-flex-between cms2-gap-2">
+        <h3 className="cms2-widget-title">Active Reader Poll</h3>
         <Vote size={15} className="text-[#EA661B]" />
       </div>
-      {poll ? (
-        <div className="space-y-2 text-xs">
-          <p className="font-semibold text-[var(--admin-text)]">{poll.question}</p>
-          <p className="font-mono text-[var(--admin-primary)] tabular-nums">
-            {poll.totalVotes.toLocaleString("en-IN")} total votes
-          </p>
+      <div className="cms2-widget-body">
+        {poll ? (
+          <div className="space-y-2 text-xs">
+            <p className="font-semibold text-[var(--cms2-heading)]">{poll.question}</p>
+            <p className="cms2-font-mono text-[var(--cms2-primary)] tabular-nums">
+              {poll.totalVotes.toLocaleString("en-IN")} total votes
+            </p>
+            {poll.options && poll.options.length > 0 && (
+              <div className="space-y-1.5 pt-2 border-t border-[var(--cms2-border)]">
+                {poll.options.map((opt, idx) => {
+                  const pct = poll.totalVotes > 0 ? ((opt.votes / poll.totalVotes) * 100).toFixed(1) : "0.0";
+                  return (
+                    <div key={idx} className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="cms2-text-muted truncate pr-2">{opt.text}</span>
+                        <span className="cms2-font-mono tabular-nums text-[var(--cms2-heading)]">{opt.votes} ({pct}%)</span>
+                      </div>
+                      <div className="h-1.5 rounded-full border border-[var(--cms2-border)] overflow-hidden">
+                        <div className="h-full rounded-full bg-[#EA661B]" style={{ width: `${Math.max(2, Number(pct))}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : (
+          <p className="text-xs cms2-text-muted">No active poll running.</p>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  AstroStatus                                                       */
+/* ------------------------------------------------------------------ */
+export function AstroStatus({ astro }: { astro?: DashboardPayload["astro"] }) {
+  return (
+    <section className="cms2-widget-card">
+      <div className="cms2-widget-header cms2-flex-between cms2-gap-2">
+        <h3 className="cms2-widget-title">Astro Engine Status</h3>
+        <Sparkles size={15} className="text-[#8B6A25]" />
+      </div>
+      <div className="cms2-widget-body">
+        <div className="grid grid-cols-2 gap-3 text-xs">
+          <div className="p-3 rounded-lg bg-amber-50 border border-amber-200/70 space-y-1">
+            <span className="text-amber-700 font-semibold">Ephemeris</span>
+            <p className="cms2-font-mono text-amber-900">{astro?.ayanamsa || "Lahiri Sidereal"}</p>
+          </div>
+          <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200/70 space-y-1">
+            <span className="text-emerald-700 font-semibold">Charts Generated</span>
+            <p className="cms2-font-mono text-emerald-900 tabular-nums">{astro?.totalChartsGenerated ?? 0}</p>
+          </div>
+          <div className="p-3 rounded-lg bg-indigo-50 border border-indigo-200/70 space-y-1">
+            <span className="text-indigo-700 font-semibold">Vargas (D1-D60)</span>
+            <p className="cms2-font-mono text-indigo-900 tabular-nums">{astro?.vargasSupported ?? 60}</p>
+          </div>
+          <div className="p-3 rounded-lg bg-rose-50 border border-rose-200/70 space-y-1">
+            <span className="text-rose-700 font-semibold">Reports</span>
+            <p className="cms2-font-mono text-rose-900 tabular-nums">{astro?.reportsSupported ?? 15}</p>
+          </div>
         </div>
-      ) : (
-        <p className="text-xs text-[var(--admin-text-muted)]">No active poll running.</p>
+      </div>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  AdsOverview                                                       */
+/* ------------------------------------------------------------------ */
+export function AdsOverview({ ads }: { ads: { activeAds: number; adViews: number; adClicks: number } }) {
+  const ctr = ads.adViews > 0 ? ((ads.adClicks / ads.adViews) * 100).toFixed(2) : "0.00";
+  const rpm = ads.adViews > 0 ? ((ads.adClicks * 12) / ads.adViews * 1000).toFixed(2) : "0.00";
+  return (
+    <section className="cms2-widget-card">
+      <div className="cms2-widget-header cms2-flex-between cms2-gap-2">
+        <h3 className="cms2-widget-title">AdSense & Partner Inventory</h3>
+      </div>
+      <div className="cms2-widget-body">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+          <div className="p-3 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] space-y-1">
+            <span className="cms2-text-muted block text-[11px]">Active Slots</span>
+            <strong className="cms2-font-mono text-lg tabular-nums text-[var(--cms2-heading)]">{ads.activeAds}</strong>
+          </div>
+          <div className="p-3 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] space-y-1">
+            <span className="cms2-text-muted block text-[11px]">Impressions</span>
+            <strong className="cms2-font-mono text-lg tabular-nums text-[var(--cms2-heading)]">{ads.adViews.toLocaleString("en-IN")}</strong>
+          </div>
+          <div className="p-3 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] space-y-1">
+            <span className="cms2-text-muted block text-[11px]">CTR</span>
+            <strong className="cms2-font-mono text-lg tabular-nums text-[var(--cms2-primary)]">{ctr}%</strong>
+          </div>
+          <div className="p-3 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] space-y-1">
+            <span className="cms2-text-muted block text-[11px]">Est. RPM (₹)</span>
+            <strong className="cms2-font-mono text-lg tabular-nums text-[var(--cms2-success)]">{rpm}</strong>
+          </div>
+        </div>
+        <div className="pt-2 border-t border-[var(--cms2-border)] flex items-center justify-between text-xs cms2-text-muted">
+          <span>CPC baseline: <strong className="cms2-font-mono tabular-nums">₹12</strong></span>
+          <span>Partner: <strong>AdSense</strong></span>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  SystemHealth                                                      */
+/* ------------------------------------------------------------------ */
+export function SystemHealth({ system }: { system?: DashboardPayload["system"] }) {
+  const items = [
+    { label: "Supabase PostgreSQL", ok: Boolean(system?.supabaseConfigured), status: system?.supabaseStatus, note: system?.supabaseConfigured ? "Connected" : "Local Store Active", icon: <Database size={13} /> },
+    { label: "Gemini AI Editorial", ok: Boolean(system?.geminiConfigured), note: system?.geminiConfigured ? "Configured" : "Set GEMINI_API_KEY", icon: <Sparkles size={13} /> },
+    { label: "Firebase FCM / Auth", ok: Boolean(system?.firebaseConfigured), note: system?.firebaseConfigured ? "Connected" : "Optional Env Pending", icon: <Activity size={13} /> },
+    { label: "Razorpay / Payments", ok: Boolean(system?.razorpayConfigured), note: system?.razorpayConfigured ? "Live" : "Instant Preview Mode", icon: <Users size={13} /> },
+    { label: "PWA & Edge Caching", ok: true, note: "Service Worker + Cloudflare Ready", icon: <CheckCircle2 size={13} /> },
+  ];
+
+  const getStatusColor = (status?: string) => {
+    if (status === "connected") return "text-emerald-600 bg-emerald-50 border-emerald-200";
+    if (status === "degraded") return "text-amber-600 bg-amber-50 border-amber-200";
+    return "text-[var(--cms2-text-muted)] bg-[var(--cms2-surface-soft)] border-[var(--cms2-border)]";
+  };
+
+  const getStatusLabel = (status?: string) => {
+    if (status === "connected") return "● Connected";
+    if (status === "degraded") return "⚠ Degraded";
+    return "○ Unconfigured";
+  };
+
+  return (
+    <section className="cms2-widget-card">
+      <div className="cms2-widget-header cms2-flex-between cms2-gap-2">
+        <div>
+          <h3 className="cms2-widget-title">System Health & Infrastructure</h3>
+          <p className="text-[11px] cms2-text-muted">Platform dependencies & uptime</p>
+        </div>
+        <div className="flex items-center gap-3 text-xs">
+          <span className="cms2-font-mono cms2-text-muted tabular-nums">
+            Uptime {system?.uptimeSeconds ?? 0}s · Node {system?.nodeVersion || "22"}
+          </span>
+          {system?.supabaseStatus && (
+            <span className={`px-2 py-1 rounded-full text-[10px] font-bold ${getStatusColor(system.supabaseStatus)}`}>
+              {getStatusLabel(system.supabaseStatus)}
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="cms2-widget-body">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          {items.map((it) => (
+            <div
+              key={it.label}
+              className={`p-3.5 rounded-xl border space-y-2 transition-all ${
+                it.ok ? "bg-[var(--cms2-success-soft)] border-[var(--cms2-border-strong)]" : "bg-[var(--cms2-danger-soft)] border-[var(--cms2-border-strong)]"
+              }`}
+            >
+              <div className="flex items-center gap-2 text-xs font-semibold text-[var(--cms2-heading)]">
+                <span className={`w-7 h-7 rounded-lg flex items-center justify-center ${it.ok ? "bg-[var(--cms2-success-soft)] text-emerald-700" : "bg-[var(--cms2-danger-soft)] text-rose-700"}`}>
+                  {it.icon}
+                </span>
+                <span className="truncate flex-1">{it.label}</span>
+                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${it.ok ? "bg-[var(--cms2-success-soft)] text-emerald-700" : "bg-[var(--cms2-danger-soft)] text-rose-700"}`}>
+                  {it.ok ? "OK" : "Check"}
+                </span>
+              </div>
+              <p className="text-[11px] cms2-text-muted pl-9">{it.note}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Intelligence Center — Command Overview (Section A)                   */
+/* ------------------------------------------------------------------ */
+export function CommandOverview({
+  dashboard,
+  now,
+  tzLabel,
+  tz,
+}: {
+  dashboard: DashboardPayload;
+  now: Date;
+  tzLabel: string;
+  tz: string;
+}) {
+  const { stats } = dashboard;
+  const liveStories = (dashboard.storiesCount ?? 0);
+  const livePolls = (stats.pollsCount ?? 0);
+  const activeEvents = dashboard.liveEventsCount ?? 0;
+  const pending = stats.pendingArticles ?? 0;
+  const scheduled = stats.scheduledArticles ?? 0;
+  const drafts = stats.totalArticles - stats.approvedArticles - pending;
+
+  return (
+    <div className="space-y-4">
+      {/* Command banner */}
+      <div className="rounded-2xl bg-gradient-to-r from-[#0B1220] via-[#163C80] to-[#1E3A8A] text-white p-5 sm:p-6 shadow-lg">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="text-[11px] font-bold uppercase tracking-[0.2em] text-[#E7C978]">Intelligence Center · Central Command</span>
+            </div>
+            <h2 className="text-xl sm:text-2xl font-bold font-[var(--font-heading)] leading-tight">
+              {tzLabel} · {now.toLocaleDateString("en-IN", { weekday: "long", day: "numeric", month: "long", year: "numeric", timeZone: tz })}
+            </h2>
+            <p className="text-xs text-white/70 max-w-2xl">
+              Live newsroom operations across articles, Stories, Live coverage and Polls. Metrics computed from the operational store.
+            </p>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2 flex-shrink-0">
+            <div className="rounded-xl bg-white/10 border border-white/15 p-2.5 text-center">
+              <p className="text-[10px] uppercase tracking-wider text-white/60 font-bold">Published</p>
+              <p className="text-lg font-bold tabular-nums">{stats.approvedArticles.toLocaleString("en-IN")}</p>
+            </div>
+            <div className="rounded-xl bg-white/10 border border-white/15 p-2.5 text-center">
+              <p className="text-[10px] uppercase tracking-wider text-white/60 font-bold">Genuine Views</p>
+              <p className="text-lg font-bold tabular-nums">{stats.totalViews.toLocaleString("en-IN")}</p>
+            </div>
+            <div className="rounded-xl bg-white/10 border border-white/15 p-2.5 text-center">
+              <p className="text-[10px] uppercase tracking-wider text-white/60 font-bold">Pending Review</p>
+              <p className="text-lg font-bold tabular-nums">{pending}</p>
+            </div>
+            <div className="rounded-xl bg-white/10 border border-white/15 p-2.5 text-center">
+              <p className="text-[10px] uppercase tracking-wider text-white/60 font-bold">Registered / Pro</p>
+              <p className="text-lg font-bold tabular-nums">{stats.totalUsers ?? "—"} / {stats.proSubscribers ?? "—"}</p>
+            </div>
+            <div className="rounded-xl bg-white/10 border border-white/15 p-2.5 text-center">
+              <p className="text-[10px] uppercase tracking-wider text-white/60 font-bold">Scheduled</p>
+              <p className="text-lg font-bold tabular-nums">{scheduled}</p>
+            </div>
+            <div className="rounded-xl bg-white/10 border border-white/15 p-2.5 text-center">
+              <p className="text-[10px] uppercase tracking-wider text-white/60 font-bold">Stories / Live / Polls</p>
+              <p className="text-lg font-bold tabular-nums">{liveStories} / {activeEvents} / {livePolls}</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Command metric strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3 text-center">
+          <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Published Today</p>
+          <p className="text-xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{stats.publishedToday ?? 0}</p>
+          <p className="text-[10px] cms2-text-muted">IST day</p>
+        </div>
+        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3 text-center">
+          <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Drafts</p>
+          <p className="text-xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{drafts}</p>
+          <p className="text-[10px] cms2-text-muted">total − approved − pending</p>
+        </div>
+        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3 text-center">
+          <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">All-Time Views</p>
+          <p className="text-xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{stats.totalViews.toLocaleString("en-IN")}</p>
+          <p className="text-[10px] cms2-text-muted">cumulative</p>
+        </div>
+        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3 text-center">
+          <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Active Break/Fast</p>
+          <p className="text-xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{stats.breakingCount}</p>
+          <p className="text-[10px] cms2-text-muted">breaking/flash stories</p>
+        </div>
+        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3 text-center">
+          <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Grievances</p>
+          <p className="text-xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{stats.openGrievances ?? "—"}</p>
+          <p className="text-[10px] cms2-text-muted">open tickets</p>
+        </div>
+        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3 text-center">
+          <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Newsletter Subs</p>
+          <p className="text-xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{stats.newsletterCount ?? "—"}</p>
+          <p className="text-[10px] cms2-text-muted">subscribers</p>
+        </div>
+      </div>
+
+      {/* Generated timestamp */}
+      {stats.generatedAt && (
+        <p className="text-[10px] text-[var(--admin-text-muted)]">
+          Snapshot generated: {new Date(stats.generatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST
+        </p>
       )}
     </div>
   );
 }
 
-export function AstroStatus({ astro }: { astro?: DashboardPayload["astro"] }) {
+/* ------------------------------------------------------------------ */
+/*  Intelligence Center — Editorial Operations (Section B)                */
+/* ------------------------------------------------------------------ */
+export function EditorialOperations({
+  dashboard,
+  onOpenPosts,
+  onOpenStories,
+  onOpenLive,
+  onOpenPolls,
+}: {
+  dashboard: DashboardPayload;
+  onOpenPosts: () => void;
+  onOpenStories: () => void;
+  onOpenLive: () => void;
+  onOpenPolls: () => void;
+}) {
+  const { stats } = dashboard;
+  const pending = stats.pendingArticles ?? 0;
+  const scheduled = stats.scheduledArticles ?? 0;
+  const drafts = stats.totalArticles - stats.approvedArticles - pending;
+  const latest = dashboard.latest ?? [];
+  const recent = latest.slice(0, 8);
+
   return (
-    <div className="admin-card p-5 space-y-2">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-bold text-[var(--admin-text)]">Astro Engine Status</h3>
-        <Sparkles size={15} className="text-[#8B6A25]" />
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      {/* Draft / pending / scheduled cards */}
+      <div className="lg:col-span-4 space-y-3">
+        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3.5">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Drafts</p>
+              <p className="text-2xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{drafts}</p>
+              <p className="text-[10px] cms2-text-muted">not yet approved/published</p>
+            </div>
+            <button type="button" onClick={onOpenPosts} className="px-3 py-1.5 text-[11px] font-semibold rounded-lg bg-[#163C80] text-white hover:bg-[#0F2E60] transition">
+              Open Posts
+            </button>
+          </div>
+        </div>
+        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3.5">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Pending Review</p>
+              <p className="text-2xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{pending}</p>
+              <p className="text-[10px] cms2-text-muted">awaiting editorial approval</p>
+            </div>
+            <button type="button" onClick={onOpenPosts} className="px-3 py-1.5 text-[11px] font-semibold rounded-lg bg-[#EA661B] text-white hover:bg-[#C85616] transition">
+              Review
+            </button>
+          </div>
+        </div>
+        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3.5">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Scheduled</p>
+              <p className="text-2xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{scheduled}</p>
+              <p className="text-[10px] cms2-text-muted">future publish queue</p>
+            </div>
+            <button type="button" onClick={onOpenPosts} className="px-3 py-1.5 text-[11px] font-semibold rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 transition">
+              Calendar
+            </button>
+          </div>
+        </div>
       </div>
-      <div className="text-xs text-[var(--admin-text-secondary)] space-y-1">
-        <p><strong>Ephemeris:</strong> {astro?.ayanamsa || "Lahiri Sidereal"}</p>
-        <p className="font-mono tabular-nums">
-          Charts Generated: <strong>{astro?.totalChartsGenerated ?? 0}</strong> · D1–D60 · 15 Reports
-        </p>
+
+      {/* Recent dispatches + module links */}
+      <div className="lg:col-span-8 space-y-3">
+        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)] overflow-hidden">
+          <div className="px-4 py-3 border-b border-[var(--cms2-border)] flex items-center justify-between">
+            <h4 className="text-sm font-bold text-[var(--cms2-heading)]">Latest Newsroom Dispatches</h4>
+            <button type="button" onClick={onOpenPosts} className="text-[11px] font-semibold text-[var(--admin-primary)] hover:underline">
+              View all →
+            </button>
+          </div>
+          <div className="divide-y divide-[var(--cms2-border)]">
+            {recent.map((a) => (
+              <div key={a.id} className="px-4 py-2.5 flex items-center gap-3 text-xs">
+                <span className="w-1.5 h-1.5 rounded-full bg-[#163C80] flex-shrink-0" />
+                <span className="font-medium truncate flex-1 text-[var(--admin-text)]">{a.title}</span>
+                <span className="text-[10px] cms2-text-muted flex-shrink-0">
+                  {new Date(a.publishedAt || a.updatedAt || Date.now()).toLocaleDateString("en-IN", { day: "numeric", month: "short", timeZone: "Asia/Kolkata" })} IST
+                </span>
+                <span className="text-[10px] font-mono tabular-nums text-[var(--admin-text)] flex-shrink-0">
+                  {a.articleViews?.toLocaleString("en-IN") ?? "0"} views
+                </span>
+                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded flex-shrink-0 ${
+                  a.status === "published" ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"
+                }`}>
+                  {a.status}
+                </span>
+              </div>
+            ))}
+            {recent.length === 0 && (
+              <div className="px-4 py-6 text-center text-xs cms2-text-muted">No recent dispatches.</div>
+            )}
+          </div>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <button type="button" onClick={onOpenStories} className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3 text-left hover:bg-[var(--cms2-surface-hover)] transition">
+            <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Stories</p>
+            <p className="text-xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{dashboard.storiesCount ?? 0}</p>
+            <p className="text-[10px] cms2-text-muted">open Stories module</p>
+          </button>
+          <button type="button" onClick={onOpenLive} className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3 text-left hover:bg-[var(--cms2-surface-hover)] transition">
+            <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Live Coverage</p>
+            <p className="text-xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{dashboard.liveEventsCount ?? 0}</p>
+            <p className="text-[10px] cms2-text-muted">open Live module</p>
+          </button>
+          <button type="button" onClick={onOpenPolls} className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3 text-left hover:bg-[var(--cms2-surface-hover)] transition">
+            <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Polls</p>
+            <p className="text-xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{stats.pollsCount ?? 0}</p>
+            <p className="text-[10px] cms2-text-muted">open Polls module</p>
+          </button>
+        </div>
       </div>
     </div>
   );
 }
 
-export function AdsOverview({ ads }: { ads: { activeAds: number; adViews: number; adClicks: number } }) {
-  const ctr = ads.adViews > 0 ? ((ads.adClicks / ads.adViews) * 100).toFixed(2) : "0.00";
+/* ------------------------------------------------------------------ */
+/*  Intelligence Center — Content Intelligence (Section D)                */
+/* ------------------------------------------------------------------ */
+export function ContentIntelligence({
+  dashboard,
+  onOpenPosts,
+  onOpenStories,
+}: {
+  dashboard: DashboardPayload;
+  onOpenPosts: () => void;
+  onOpenStories: () => void;
+}) {
+  const { stats } = dashboard;
   return (
-    <div className="admin-card p-5 space-y-2">
-      <h3 className="text-sm font-bold text-[var(--admin-text)]">AdSense & Partner Inventory</h3>
-      <div className="grid grid-cols-3 gap-2 text-xs pt-1">
-        <div>
-          <span className="text-[var(--admin-text-muted)] block">Active</span>
-          <strong className="font-mono text-sm tabular-nums">{ads.activeAds}</strong>
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div className="lg:col-span-7 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)] overflow-hidden">
+        <div className="px-4 py-3 border-b border-[var(--cms2-border)] flex items-center justify-between">
+          <h4 className="text-sm font-bold text-[var(--cms2-heading)]">Article Performance (Top)</h4>
+          <button type="button" onClick={onOpenPosts} className="text-[11px] font-semibold text-[var(--admin-primary)] hover:underline">
+            View all →
+          </button>
         </div>
-        <div>
-          <span className="text-[var(--admin-text-muted)] block">Views</span>
-          <strong className="font-mono text-sm tabular-nums">{ads.adViews.toLocaleString("en-IN")}</strong>
+        <div className="p-4">
+          <div className="space-y-3">
+            {(dashboard.top ?? []).slice(0, 6).map((a) => (
+              <div key={a.id} className="flex items-center gap-3 text-xs">
+                <span className="flex-1 font-medium truncate text-[var(--admin-text)]">{a.title}</span>
+                <span className="text-[10px] cms2-text-muted flex-shrink-0">{a.articleViews?.toLocaleString("en-IN") ?? "0"} views</span>
+              </div>
+            ))}
+            {(dashboard.top ?? []).length === 0 && (
+              <p className="text-xs cms2-text-muted">No top-performing articles yet.</p>
+            )}
+          </div>
         </div>
-        <div>
-          <span className="text-[var(--admin-text-muted)] block">CTR</span>
-          <strong className="font-mono text-sm tabular-nums">{ctr}%</strong>
+      </div>
+      <div className="lg:col-span-5 space-y-3">
+        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3.5">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Stories</p>
+              <p className="text-xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{dashboard.storiesCount ?? 0}</p>
+              <p className="text-[10px] cms2-text-muted">total stories (published + draft)</p>
+            </div>
+            <button type="button" onClick={onOpenStories} className="px-3 py-1.5 text-[11px] font-semibold rounded-lg bg-[#163C80] text-white hover:bg-[#0F2E60] transition">
+              Stories
+            </button>
+          </div>
+        </div>
+        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3.5">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Live / Polls</p>
+              <p className="text-xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{dashboard.liveEventsCount ?? 0} / {stats.pollsCount ?? 0}</p>
+              <p className="text-[10px] cms2-text-muted">live events / active polls</p>
+            </div>
+          </div>
         </div>
       </div>
     </div>
   );
 }
 
-export function SystemHealth({ system }: { system?: DashboardPayload["system"] }) {
+/* ------------------------------------------------------------------ */
+/*  Intelligence Center — Publishing Command (Section E)                  */
+/* ------------------------------------------------------------------ */
+export function PublishingCommand({
+  dashboard,
+  onOpenPosts,
+}: {
+  dashboard: DashboardPayload;
+  onOpenPosts: () => void;
+}) {
+  const { stats } = dashboard;
+  const scheduled = stats.scheduledArticles ?? 0;
+  const pending = stats.pendingArticles ?? 0;
+  const drafts = stats.totalArticles - stats.approvedArticles - pending;
+  const publishing = dashboard.charts?.publishingTrend ?? [];
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div className="lg:col-span-4 space-y-3">
+        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3.5">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Scheduled Queue</p>
+              <p className="text-2xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{scheduled}</p>
+              <p className="text-[10px] cms2-text-muted">future publish records</p>
+            </div>
+            <button type="button" onClick={onOpenPosts} className="px-3 py-1.5 text-[11px] font-semibold rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 transition">
+              Manage
+            </button>
+          </div>
+        </div>
+        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3.5">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Pending Review</p>
+              <p className="text-2xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{pending}</p>
+              <p className="text-[10px] cms2-text-muted">awaiting approval</p>
+            </div>
+          </div>
+        </div>
+        <div className="rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface-soft)] p-3.5">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Drafts</p>
+              <p className="text-2xl font-bold tabular-nums text-[var(--admin-text)] mt-0.5">{drafts}</p>
+              <p className="text-[10px] cms2-text-muted">unpublished work</p>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div className="lg:col-span-8 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)] overflow-hidden">
+        <div className="px-4 py-3 border-b border-[var(--cms2-border)] flex items-center justify-between">
+          <h4 className="text-sm font-bold text-[var(--cms2-heading)]">Publishing Activity</h4>
+          <button type="button" onClick={onOpenPosts} className="text-[11px] font-semibold text-[var(--admin-primary)] hover:underline">
+            Posts →
+          </button>
+        </div>
+        <div className="p-4">
+          <PublishingTrend data={publishing} dailyData={[]} lifetimeData={[]} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Intelligence Center — System Intelligence (Section F)                 */
+/* ------------------------------------------------------------------ */
+export function SystemIntelligence({ system }: { system?: DashboardPayload["system"] }) {
   const items = [
-    { label: "Supabase PostgreSQL", ok: Boolean(system?.supabaseConfigured), note: system?.supabaseConfigured ? "Connected" : "Local Store Active" },
-    { label: "Gemini AI Editorial", ok: Boolean(system?.geminiConfigured), note: system?.geminiConfigured ? "Configured" : "Set GEMINI_API_KEY" },
-    { label: "Firebase FCM / Auth", ok: Boolean(system?.firebaseConfigured), note: system?.firebaseConfigured ? "Connected" : "Optional Env Pending" },
-    { label: "Razorpay / Payments", ok: Boolean(system?.razorpayConfigured), note: system?.razorpayConfigured ? "Live" : "Instant Preview Mode" },
-    { label: "PWA & Edge Caching", ok: true, note: "Service Worker + Cloudflare Ready" },
+    { label: "Supabase / Database", ok: Boolean(system?.supabaseConfigured), status: system?.supabaseStatus, note: system?.supabaseConfigured ? (system?.supabaseStatus === "connected" ? "Connected" : "Degraded") : "Local Store Active", icon: <Database size={13} /> },
+    { label: "Gemini AI Editorial", ok: Boolean(system?.geminiConfigured), note: system?.geminiConfigured ? "Configured (optional for Stories)" : "Not configured (native Stories still work)", icon: <Sparkles size={13} /> },
+    { label: "Firebase FCM / Auth", ok: Boolean(system?.firebaseConfigured), note: system?.firebaseConfigured ? "Connected" : "Optional Env Pending", icon: <Activity size={13} /> },
+    { label: "Razorpay / Payments", ok: Boolean(system?.razorpayConfigured), note: system?.razorpayConfigured ? "Live" : "Instant Preview Mode", icon: <Users size={13} /> },
+    { label: "R2 / Media Storage", ok: true, note: "Media pipeline active (local/mock in LOCAL_MODE)", icon: <CloudUpload size={13} /> },
+    { label: "Authentication", ok: Boolean(system?.adminClaimed), note: system?.adminClaimed ? "Admin claimed" : "Admin not yet claimed", icon: <ShieldCheck size={13} /> },
+    { label: "PWA & Edge Caching", ok: Boolean(system?.pwaReady || system?.edgeCacheReady), note: "Service Worker + CDN ready", icon: <CheckCircle2 size={13} /> },
   ];
 
+  const getStatusColor = (status?: string, ok?: boolean) => {
+    if (status === "connected") return "text-emerald-600 bg-emerald-50 border-emerald-200";
+    if (status === "degraded") return "text-amber-600 bg-amber-50 border-amber-200";
+    if (ok) return "text-emerald-600 bg-emerald-50 border-emerald-200";
+    return "text-[var(--cms2-text-muted)] bg-[var(--cms2-surface-soft)] border-[var(--cms2-border)]";
+  };
+
+  const getStatusLabel = (status?: string, ok?: boolean) => {
+    if (status === "connected") return "● Connected";
+    if (status === "degraded") return "⚠ Degraded";
+    if (ok) return "● Healthy";
+    return "○ Unverified";
+  };
+
   return (
-    <div className="admin-card p-5 space-y-3">
-      <div className="flex items-center justify-between">
-        <h3 className="text-sm font-bold text-[var(--admin-text)]">System Health & Infrastructure</h3>
-        <span className="font-mono text-xs text-[var(--admin-text-muted)] tabular-nums">
-          Uptime {system?.uptimeSeconds ?? 0}s · Node {system?.nodeVersion || "22"}
-        </span>
+    <section className="cms2-widget-card">
+      <div className="cms2-widget-header cms2-flex-between cms2-gap-2">
+        <div>
+          <h3 className="cms2-widget-title">System Intelligence & Infrastructure</h3>
+          <p className="text-[11px] cms2-text-muted">Platform dependencies, media and application status</p>
+        </div>
+        <div className="flex items-center gap-3 text-xs">
+          <span className="cms2-font-mono cms2-text-muted tabular-nums">
+            Uptime {system?.uptimeSeconds ?? 0}s · Node {system?.nodeVersion || "22"}
+          </span>
+        </div>
       </div>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-        {items.map((it) => (
-          <div key={it.label} className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--admin-text)]">
-              <CheckCircle2 size={13} className={it.ok ? "text-[#16a34a]" : "text-[#d97706]"} />
-              <span className="truncate">{it.label}</span>
+      <div className="cms2-widget-body">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {items.map((it) => (
+            <div
+              key={it.label}
+              className={`p-3.5 rounded-xl border space-y-2 transition-all ${
+                it.ok ? "bg-[var(--cms2-success-soft)] border-[var(--cms2-border-strong)]" : "bg-[var(--cms2-danger-soft)] border-[var(--cms2-border-strong)]"
+              }`}
+            >
+              <div className="flex items-center gap-2 text-xs font-semibold text-[var(--cms2-heading)]">
+                <span className={`w-7 h-7 rounded-lg flex items-center justify-center ${it.ok ? "bg-[var(--cms2-success-soft)] text-emerald-700" : "bg-[var(--cms2-danger-soft)] text-rose-700"}`}>
+                  {it.icon}
+                </span>
+                <span className="truncate flex-1">{it.label}</span>
+                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${it.ok ? "bg-[var(--cms2-success-soft)] text-emerald-700" : "bg-[var(--cms2-danger-soft)] text-rose-700"}`}>
+                  {getStatusLabel(it.status, it.ok)}
+                </span>
+              </div>
+              <p className="text-[11px] cms2-text-muted pl-9">{it.note}</p>
             </div>
-            <p className="text-[11px] text-[var(--admin-text-muted)]">{it.note}</p>
-          </div>
-        ))}
+          ))}
+        </div>
       </div>
-    </div>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  WholeCorpusStrip                                                  */
+/* ------------------------------------------------------------------ */
+export function WholeCorpusStrip({
+  token,
+  onOpenAnalytics,
+}: {
+  token: string;
+  onOpenAnalytics: () => void;
+}) {
+  const [state, setState] = useState<
+    | { status: "loading"; data?: undefined; error?: undefined }
+    | { status: "ready"; data: any; error?: undefined }
+    | { status: "error"; data?: undefined; error: string }
+  >({ status: "loading" });
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/admin/analytics/news?range=30d&page=1&pageSize=1", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const json = (await res.json().catch(() => null)) as any;
+        if (cancelled) return;
+        if (!res.ok || !json?.analytics) {
+          setState({ status: "error", error: json?.error || "Whole-corpus analytics unavailable." });
+          return;
+        }
+        setState({ status: "ready", data: json.analytics });
+      } catch {
+        if (!cancelled) setState({ status: "error", error: "Whole-corpus analytics unavailable. Check your connection." });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  return (
+    <section className="cms2-widget-card">
+      <div className="cms2-widget-header cms2-flex-between cms2-gap-2">
+        <div className="flex items-center gap-2">
+          <Database size={16} className="text-[var(--cms2-primary)]" />
+          <div>
+            <h3 className="cms2-widget-title">Whole-Corpus Database Analytics</h3>
+            <p className="text-[11px] cms2-text-muted">Lifetime counters and tracked daily rollups</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenAnalytics}
+          className="cms2-btn cms2-btn-outline cms2-btn-sm"
+        >
+          Open News &amp; Reporter Analytics
+        </button>
+      </div>
+      <div className="cms2-widget-body">
+        {state.status === "loading" && (
+          <div className="cms2-loading-state">
+            <Loader2 size={16} className="animate-spin shrink-0" />
+            <p className="text-xs cms2-text-muted mt-2">Loading database totals…</p>
+          </div>
+        )}
+        {state.status === "error" && (
+          <p className="text-xs cms2-text-danger bg-[var(--cms2-danger-soft)] border border-[var(--cms2-danger)] rounded-lg px-3 py-2.5">{state.error}</p>
+        )}
+        {state.status === "ready" && (
+          <>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+              {[
+                { label: "Lifetime Views (all articles)", value: state.data.lifetime ? Number(state.data.lifetime.totalViews || 0).toLocaleString("en-IN") : "—" },
+                { label: "Tracked Views · Last 30 Days", value: state.data.tracked ? Number(state.data.tracked.dailyTotalViews || 0).toLocaleString("en-IN") : "—" },
+                { label: "Lifetime Reactions", value: state.data.lifetime ? Number(state.data.lifetime.totalReactions || 0).toLocaleString("en-IN") : "—" },
+                { label: "Articles in Database", value: state.data.lifetime ? `${Number(state.data.lifetime.approvedCount || 0).toLocaleString("en-IN")} approved / ${Number(state.data.lifetime.articleCount || 0).toLocaleString("en-IN")} total` : "—" },
+              ].map((kpi) => (
+                <div key={kpi.label} className="rounded-xl border border-[var(--admin-border)] bg-[var(--cms2-surface-soft)] px-3.5 py-3">
+                  <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">{kpi.label}</p>
+                  <p className="cms2-font-mono text-lg font-bold tabular-nums text-[var(--admin-text)] mt-1">{kpi.value}</p>
+                </div>
+              ))}
+            </div>
+            <p className="text-[11px] cms2-text-muted">
+              Lifetime counters and tracked daily rollups are reported separately (Asia/Kolkata windows). Dates without
+              recorded rollups are shown as unknown in the analytics desk, never as zero.
+            </p>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  ViewReconciliationWidget                                          */
+/* ------------------------------------------------------------------ */
+export function ViewReconciliationWidget({ token }: { token: string }) {
+  const [state, setState] = useState<
+    | { status: "loading"; data?: undefined; error?: undefined }
+    | { status: "ready"; data: any; error?: undefined }
+    | { status: "error"; data?: undefined; error: string }
+  >({ status: "loading" });
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/admin/analytics/reconciliation-views", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const json = (await res.json().catch(() => null)) as any;
+        if (cancelled) return;
+        if (!res.ok || !json?.reconciliation) {
+          setState({ status: "error", error: json?.error || "View reconciliation unavailable." });
+          return;
+        }
+        setState({ status: "ready", data: json.reconciliation });
+      } catch {
+        if (!cancelled) setState({ status: "error", error: "View reconciliation unavailable. Check your connection." });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [token]);
+
+  const reconcileStatus = (r: any) => {
+    if (r.error) return { label: "Error", color: "text-[var(--cms2-danger)]", bg: "bg-[var(--cms2-danger-soft)]" };
+    if (r.reconciled) return { label: "Reconciled", color: "text-[var(--cms2-success)]", bg: "bg-[var(--cms2-success-soft)]" };
+    return { label: "Discrepancy", color: "text-[var(--cms2-warning)]", bg: "bg-[var(--cms2-warning-soft)]" };
+  };
+
+  return (
+    <section className="cms2-widget-card">
+      <div className="cms2-widget-header cms2-flex-between cms2-gap-2">
+        <div className="flex items-center gap-2">
+          <Scale size={16} className="text-[var(--cms2-primary)]" />
+          <div>
+            <h3 className="cms2-widget-title">View Reconciliation</h3>
+            <p className="text-[11px] cms2-text-muted">
+              Public article.views vs. analyticsDailyRollups (Asia/Kolkata windows)
+            </p>
+          </div>
+        </div>
+        {state.status === "ready" && (
+          <span className={`cms2-badge text-[10px] ${reconcileStatus(state.data).color} ${reconcileStatus(state.data).bg} border border-[var(--cms2-border)] rounded-full px-2.5 py-0.5`}>
+            {reconcileStatus(state.data).label}
+          </span>
+        )}
+      </div>
+      <div className="cms2-widget-body">
+        {state.status === "loading" && (
+          <div className="cms2-loading-state">
+            <Loader2 size={16} className="animate-spin shrink-0" />
+            <p className="text-xs cms2-text-muted mt-2">Reconciling view counters…</p>
+          </div>
+        )}
+        {state.status === "error" && (
+          <p className="text-xs cms2-text-danger bg-[var(--cms2-danger-soft)] border border-[var(--cms2-danger)] rounded-lg px-3 py-2.5">{state.error}</p>
+        )}
+        {state.status === "ready" && (
+          <>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
+              <div className="rounded-xl border border-[var(--admin-border)] bg-[var(--cms2-surface-soft)] px-3.5 py-3">
+                <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Public Views (article.views)</p>
+                <p className="cms2-font-mono text-lg font-bold tabular-nums text-[var(--admin-text)] mt-1">{Number(state.data.totalArticleViews || 0).toLocaleString("en-IN")}</p>
+              </div>
+              <div className="rounded-xl border border-[var(--admin-border)] bg-[var(--cms2-surface-soft)] px-3.5 py-3">
+                <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Tracked Views (rollups)</p>
+                <p className="cms2-font-mono text-lg font-bold tabular-nums text-[var(--admin-text)] mt-1">{Number(state.data.totalRollupViews || 0).toLocaleString("en-IN")}</p>
+              </div>
+              <div className="rounded-xl border border-[var(--admin-border)] bg-[var(--cms2-surface-soft)] px-3.5 py-3">
+                <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Difference</p>
+                <p className={`cms2-font-mono text-lg font-bold tabular-nums mt-1 ${state.data.reconciled ? "text-[var(--cms2-success)]" : "text-[var(--cms2-warning)]"}`}>
+                  {state.data.reconciled ? "0" : (state.data.difference || 0).toLocaleString("en-IN")}
+                </p>
+              </div>
+              <div className="rounded-xl border border-[var(--admin-border)] bg-[var(--cms2-surface-soft)] px-3.5 py-3">
+                <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Discrepant Articles</p>
+                <p className="cms2-font-mono text-lg font-bold tabular-nums text-[var(--admin-text)] mt-1">{state.data.articleDiscrepancies?.length || 0}</p>
+              </div>
+            </div>
+
+            {(state.data.articleDiscrepancies && state.data.articleDiscrepancies.length > 0) && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-[10px] border-collapse">
+                  <thead>
+                    <tr className="text-[var(--cms2-text-muted)] border-b border-[var(--admin-border)]">
+                      <th className="text-left pb-1.5 pr-2">Article</th>
+                      <th className="text-right pb-1.5 pr-2">Public Views</th>
+                      <th className="text-right pb-1.5 pr-2">Rollup Views</th>
+                      <th className="text-right pb-1.5 pr-2">Difference</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {state.data.articleDiscrepancies.slice(0, 10).map((a: any) => (
+                      <tr key={a.id} className="border-b border-[var(--cms2-border)] hover:bg-white/5">
+                        <td className="py-1.5 pr-2 text-[var(--admin-text)] truncate max-w-[120px]">{a.title || a.slug}</td>
+                        <td className="py-1.5 pr-2 text-right cms2-font-mono tabular-nums text-[var(--admin-text)]">{a.articleViews.toLocaleString("en-IN")}</td>
+                        <td className="py-1.5 pr-2 text-right cms2-font-mono tabular-nums text-[var(--admin-text)]">{a.rollupViews.toLocaleString("en-IN")}</td>
+                        <td className={`py-1.5 pr-2 text-right cms2-font-mono tabular-nums ${a.difference > 0 ? "text-[var(--cms2-warning)]" : "text-[var(--cms2-danger)]"}`}>
+                          {a.difference > 0 ? "+" : ""}{a.difference.toLocaleString("en-IN")}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {state.data.articleDiscrepancies.length > 10 && (
+                  <p className="text-[10px] cms2-text-muted mt-2">Showing first 10 of {state.data.articleDiscrepancies.length} discrepant articles.</p>
+                )}
+              </div>
+            )}
+
+            {state.status === "ready" && state.data.reconciled && state.data.articleDiscrepancies.length === 0 && (
+              <p className="text-[11px] cms2-text-success">
+                Public view counters and daily rollups are in agreement. No reconciliation needed.
+              </p>
+            )}
+          </>
+        )}
+      </div>
+    </section>
   );
 }

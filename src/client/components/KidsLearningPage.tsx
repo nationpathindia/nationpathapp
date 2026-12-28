@@ -48,7 +48,7 @@ const SUBJECT_META: Record<
     labelHi: "अंतरिक्ष और हरित विज्ञान",
     accent: "#1D4ED8",
     softBg: "#EFF6FF",
-    defaultCover: "/assets/kids/space.jpg",
+    defaultCover: "/assets/kids/space.webp",
     badgeId: "space_cadet",
     badgeNameEn: "Space Cadet",
     badgeNameHi: "अंतरिक्ष यात्री",
@@ -58,7 +58,7 @@ const SUBJECT_META: Record<
     labelHi: "नागरिक शास्त्र और संविधान",
     accent: "#B45309",
     softBg: "#FFFBEB",
-    defaultCover: "/assets/kids/civics.jpg",
+    defaultCover: "/assets/kids/civics.webp",
     badgeId: "samvidhan_star",
     badgeNameEn: "Samvidhan Star",
     badgeNameHi: "संविधान रत्न",
@@ -68,7 +68,7 @@ const SUBJECT_META: Record<
     labelHi: "भूगोल और नदियाँ",
     accent: "#047857",
     softBg: "#ECFDF5",
-    defaultCover: "/assets/kids/atlas.jpg",
+    defaultCover: "/assets/kids/atlas.webp",
     badgeId: "atlas_explorer",
     badgeNameEn: "Atlas Explorer",
     badgeNameHi: "एटलस खोजकर्ता",
@@ -78,7 +78,7 @@ const SUBJECT_META: Record<
     labelHi: "वैदिक गणित लैब",
     accent: "#6D28D9",
     softBg: "#F5F3FF",
-    defaultCover: "/assets/kids/maths.jpg",
+    defaultCover: "/assets/kids/maths.webp",
     badgeId: "math_wizard",
     badgeNameEn: "Math Wizard",
     badgeNameHi: "गणित जादूगर",
@@ -88,7 +88,7 @@ const SUBJECT_META: Record<
     labelHi: "भारतीय विरासत और इतिहास",
     accent: "#BE185D",
     softBg: "#FDF2F8",
-    defaultCover: "/assets/kids/history.jpg",
+    defaultCover: "/assets/kids/history.webp",
     badgeId: "heritage_detective",
     badgeNameEn: "Heritage Detective",
     badgeNameHi: "इतिहास अन्वेषक",
@@ -898,6 +898,10 @@ export function KidsLearningPage() {
                               <img
                                 src={coverSrc}
                                 alt={displayTitle}
+                                loading="lazy"
+                                decoding="async"
+                                width={1200}
+                                height={670}
                                 referrerPolicy="no-referrer"
                                 onError={() => setBrokenImages((prev) => ({ ...prev, [mod.id]: true }))}
                                 className="w-full h-full object-cover"
@@ -985,6 +989,10 @@ export function KidsLearningPage() {
                       <img
                         src={activeLesson.coverImage || activeMeta.defaultCover}
                         alt={activeLesson.title}
+                        fetchPriority="high"
+                        decoding="async"
+                        width={1200}
+                        height={670}
                         referrerPolicy="no-referrer"
                         onError={() =>
                           setBrokenImages((prev) => ({ ...prev, [`hero-${activeLesson.id}`]: true }))

@@ -12,7 +12,8 @@ interface ArticleFaqProps {
 }
 
 export default function ArticleFaq({ items }: ArticleFaqProps) {
-  if (!items.length) return null;
+  const safeItems: FaqItem[] = Array.isArray(items) ? items : [];
+  if (safeItems.length === 0) return null;
 
   const [openIdx, setOpenIdx] = useState<number | null>(null);
   const prefersReducedMotion = useReducedMotion();
@@ -54,12 +55,12 @@ export default function ArticleFaq({ items }: ArticleFaqProps) {
           </div>
         </div>
         <span className="px-3 py-1 rounded-md bg-[#FAF7F1] border border-[#E7DFD2] text-[11px] font-semibold text-[#8B6A25] tabular-nums shrink-0">
-          {items.length} {items.length === 1 ? "Question" : "Questions"}
+          {safeItems.length} {safeItems.length === 1 ? "Question" : "Questions"}
         </span>
       </div>
 
       <div className="space-y-2" role="list">
-        {items.map((faq, idx) => {
+        {safeItems.map((faq, idx) => {
           const isOpen = openIdx === idx;
           const hasAnswer = Boolean(faq.answer && faq.answer.trim());
           return (

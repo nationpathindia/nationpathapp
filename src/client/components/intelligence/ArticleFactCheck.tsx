@@ -1,5 +1,5 @@
-import { AlertTriangle, CheckCircle2, XCircle } from "lucide-react";
-import ArticleIntelligenceSection from "./ArticleIntelligenceSection";
+import { ShieldCheck, AlertTriangle, CheckCircle2, XCircle } from "lucide-react";
+import ExpandableSection from "./ExpandableSection";
 
 export interface FactCheckEntry {
   claim?: string;
@@ -48,29 +48,29 @@ function resolveTone(rawStatus?: string) {
     return {
       label: rawStatus || "False / Misleading",
       Icon: XCircle,
-      card: "border-rose-200 bg-gradient-to-br from-rose-50/90 via-white to-rose-50/40",
-      rails: ["bg-rose-700", "bg-rose-500", "bg-rose-300"],
-      badge: "bg-rose-100 text-rose-800 border-rose-300",
-      iconColor: "text-rose-600",
+      accentColor: "#EF4444",
+      accentBg: "#FEF2F2",
+      borderColor: "#FECACA",
+      textColor: "#B91C1C",
     };
   }
   if (s.includes("part") || s.includes("context") || s.includes("unver") || s.includes("mix")) {
     return {
       label: rawStatus || "Partly True / Needs Context",
       Icon: AlertTriangle,
-      card: "border-amber-200 bg-gradient-to-br from-amber-50/90 via-white to-amber-50/40",
-      rails: ["bg-amber-600", "bg-amber-400", "bg-amber-200"],
-      badge: "bg-amber-100 text-amber-900 border-amber-300",
-      iconColor: "text-amber-600",
+      accentColor: "#F59E0B",
+      accentBg: "#FFFBEB",
+      borderColor: "#FED7AA",
+      textColor: "#B45309",
     };
   }
   return {
     label: rawStatus || "Verified",
     Icon: CheckCircle2,
-    card: "border-emerald-200 bg-gradient-to-br from-emerald-50/90 via-white to-emerald-50/40",
-    rails: ["bg-emerald-700", "bg-emerald-500", "bg-emerald-300"],
-    badge: "bg-emerald-100 text-emerald-800 border-emerald-300",
-    iconColor: "text-emerald-600",
+    accentColor: "#16A34A",
+    accentBg: "#ECFDF5",
+    borderColor: "#BBF7D0",
+    textColor: "#15803D",
   };
 }
 
@@ -79,12 +79,31 @@ export default function ArticleFactCheck({ factCheck }: ArticleFactCheckProps) {
   if (items.length === 0) return null;
 
   return (
-    <ArticleIntelligenceSection
-      title="Fact Check & Verification"
-      subtitle="Primary Record Audit"
-      accentColor="bg-emerald-600"
+    <ExpandableSection
+      header={
+        <div className="flex items-center gap-3">
+          <div className="relative flex items-center">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#15803D]/15 to-[#16A34A]/15 border border-[#15803D]/30 flex items-center justify-center shrink-0">
+              <ShieldCheck size={17} className="text-[#16A34A]" />
+            </div>
+            <span className="absolute left-0 top-0 bottom-0 w-[2px] bg-gradient-to-b from-[#15803D] to-transparent ml-[3px]" aria-hidden="true" />
+          </div>
+          <div>
+            <p className="text-[10px] font-extrabold uppercase tracking-[0.18em] text-[#15803D]">
+              VERIFICATION DESK
+            </p>
+            <h3 className="text-base sm:text-lg font-bold text-[#111111] font-serif mt-0.5 tracking-tight">
+              Fact Check &amp; Verification
+            </h3>
+          </div>
+        </div>
+      }
+      defaultExpanded={false}
+      aria-label="Fact check and verification"
+      className="border-b border-[#E7DFD2]"
+      headerClassName="py-2"
     >
-      <div className="space-y-3">
+      <div className="space-y-4">
         {items.map((item, idx) => {
           const tone = resolveTone(item.status || item.verdict);
           const { Icon } = tone;
@@ -92,44 +111,54 @@ export default function ArticleFactCheck({ factCheck }: ArticleFactCheckProps) {
           const detail = item.explanation || item.note || "";
 
           return (
-            <div
+            <article
               key={idx}
-              className={`relative overflow-hidden rounded-2xl border shadow-sm ${tone.card}`}
+              className={`relative pl-4 border-l-2 ${tone.borderColor} hover:border-opacity-75 transition-colors rounded-r-xl bg-[${tone.accentBg}] hover:bg-opacity-80`}
+              style={{ borderLeftColor: tone.accentColor }}
             >
-              {/* 3-line semantic color rail */}
-              <div className="absolute left-0 top-0 bottom-0 flex w-2.5" aria-hidden="true">
-                <span className={`w-1 ${tone.rails[0]}`} />
-                <span className={`w-[3px] ${tone.rails[1]}`} />
-                <span className={`w-[3px] ${tone.rails[2]}`} />
-              </div>
-
-              <div className="pl-7 pr-5 sm:pl-9 sm:pr-6 py-4 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider ${tone.badge}`}
-                  >
-                    <Icon size={13} className={tone.iconColor} />
+              <div className="flex flex-wrap items-start justify-between gap-3 mb-2">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[10px] font-bold uppercase tracking-wider"
+                    style={{ backgroundColor: tone.accentBg, borderColor: tone.borderColor, color: tone.textColor }}>
+                    <Icon size={11} style={{ color: tone.accentColor }} />
                     {tone.label}
                   </span>
-                  {item.verdict && item.claim && (
-                    <span className="text-xs font-semibold text-[#334155]">{item.verdict}</span>
-                  )}
                 </div>
-
-                <p className="text-sm sm:text-[15px] font-bold text-[#111827] leading-snug">
-                  {headline}
-                </p>
-
-                {detail && (
-                  <p className="text-xs sm:text-sm text-[#475569] leading-relaxed">
-                    {detail}
-                  </p>
+                {item.verdict && item.claim && (
+                  <span className="text-xs font-semibold text-[#334155] shrink-0">{item.verdict}</span>
                 )}
               </div>
-            </div>
+
+              <div className="space-y-3">
+                <div className="flex items-start gap-3">
+                  <span className="shrink-0 mt-0.5 w-6 h-6 rounded-full bg-[#15803D]/10 text-[#15803D] font-extrabold text-[10px] flex items-center justify-center border border-[#15803D]/20">
+                    C
+                  </span>
+                  <div>
+                    <span className="block text-[10px] font-extrabold uppercase tracking-[0.12em] text-[#15803D]/80 mb-1">
+                      Claim
+                    </span>
+                    <p className="text-sm sm:text-[15px] font-bold text-[#111827] leading-snug text-wrap-pretty">
+                      {headline}
+                    </p>
+                  </div>
+                </div>
+
+                {detail && (
+                  <div className="pl-9 pt-3 border-l-2 border-[#CBD5E1]/40">
+                    <span className="block text-[10px] font-extrabold uppercase tracking-[0.12em] text-[#64748B] mb-1.5">
+                      Supporting Evidence
+                    </span>
+                    <p className="text-xs sm:text-sm text-[#475569] leading-relaxed text-wrap-pretty">
+                      {detail}
+                    </p>
+                  </div>
+                )}
+              </div>
+            </article>
           );
         })}
       </div>
-    </ArticleIntelligenceSection>
+    </ExpandableSection>
   );
 }

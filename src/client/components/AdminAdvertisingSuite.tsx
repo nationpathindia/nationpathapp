@@ -3,14 +3,17 @@ import {
   AlertTriangle,
   BarChart3,
   CheckCircle2,
+  CreditCard,
   Download,
   Eye,
+  FileText,
   Filter,
   Lock,
   Pause,
   Play,
   Plus,
   RefreshCw,
+  Receipt,
   Settings,
   ShieldAlert,
   ShieldCheck,
@@ -22,11 +25,15 @@ import {
 } from "lucide-react";
 import type {
   AdApprovalRecord,
+  AdBillingSummary,
   AdCampaignRecord,
   AdCreativeRecord,
   AdDailyRollup,
   AdDeviceType,
   AdFormatType,
+  AdInvoiceLineItem,
+  AdInvoiceRecord,
+  AdInvoiceStatus,
   AdPlacementRecord,
   AdRotationMode,
   AdSectionKey,
@@ -57,7 +64,9 @@ export type AdminAdvertisingView =
   | "ad-creatives"
   | "ad-reports"
   | "ad-approvals"
-  | "ad-settings";
+  | "ad-settings"
+  | "ad-invoices"
+  | "ad-billing";
 
 interface SectionStatRow {
   section: AdSectionKey;
@@ -294,6 +303,27 @@ export function AdminAdvertisingSuite({
     if (data?.settings) setSettingsForm(data.settings);
   }, [data?.settings]);
 
+  // --- INVOICE & BILLING STATE ---
+  const [invoices, setInvoices] = useState<AdInvoiceRecord[]>([]);
+  const [billingSummary, setBillingSummary] = useState<AdBillingSummary | null>(null);
+  const [selectedInvoice, setSelectedInvoice] = useState<AdInvoiceRecord | null>(null);
+  const [invoiceModal, setInvoiceModal] = useState(false);
+  const [paymentModal, setPaymentModal] = useState<{ invoiceId: string; balanceInr: number } | null>(null);
+  const [newInvoice, setNewInvoice] = useState<{
+    advertiserId: string;
+    dueDate: string;
+    lineItems: AdInvoiceLineItem[];
+    campaignIds: string[];
+    notes: string;
+  }>({
+    advertiserId: "",
+    dueDate: new Date(Date.now() + 15 * 86400 * 1000).toISOString().slice(0, 10),
+    lineItems: [{ lineType: "cpc" as const, description: "", quantity: 1, unitPriceInr: 0, amountInr: 0 }],
+    campaignIds: [],
+    notes: "",
+  });
+  const [billingAdvId, setBillingAdvId] = useState("");
+
   // Upload creative image via Admin Media Library endpoint
   const uploadCreativeFile = (
     file: File | undefined,
@@ -308,9 +338,9 @@ export function AdminAdvertisingSuite({
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({
           dataUrl: reader.result,
-          title: file.name,
+          title: file.name.slice(0, 120),
           folder: "ads",
-          altText: file.name,
+          altText: file.name.slice(0, 240),
         }),
       });
       const json = await res.json();
@@ -322,6 +352,125 @@ export function AdminAdvertisingSuite({
       }
     };
     reader.readAsDataURL(file);
+  };
+
+  // --- INVOICE & BILLING HANDLERS ---
+  const loadInvoices = async (advertiserId?: string, status?: string) => {
+    const params = new URLSearchParams();
+    if (advertiserId) params.set("advertiserId", advertiserId);
+    if (status) params.set("status", status);
+    const res = await fetch(`/api/admin/advertising/invoices?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      const json = await res.json();
+      setInvoices(json.invoices || []);
+    } else {
+      showToast("Failed to load invoices.");
+    }
+  };
+
+  useEffect(() => {
+    if (activeView === "ad-billing") void loadInvoices();
+  }, [activeView]);
+
+  const loadBillingSummary = async (advertiserId: string) => {
+    const res = await fetch(`/api/admin/advertising/billing/${advertiserId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      const json = await res.json();
+      setBillingSummary(json.summary);
+    } else {
+      showToast("Failed to load billing summary.");
+    }
+  };
+
+  const createInvoice = async () => {
+    const res = await fetch("/api/admin/advertising/invoices", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify(newInvoice),
+    });
+    if (res.ok) {
+      const json = await res.json();
+      setInvoiceModal(false);
+      setNewInvoice({
+        advertiserId: "",
+        dueDate: new Date(Date.now() + 15 * 86400 * 1000).toISOString().slice(0, 10),
+        lineItems: [{ lineType: "cpc" as const, description: "", quantity: 1, unitPriceInr: 0, amountInr: 0 }],
+        campaignIds: [],
+        notes: "",
+      });
+      await loadInvoices();
+      showToast(`Invoice ${json.invoice.invoiceNumber} created.`);
+    } else {
+      const json = await res.json().catch(() => ({}));
+      showToast(json.error || "Failed to create invoice.");
+    }
+  };
+
+  const recordInvoicePayment = async (invoiceId: string, amountInr: number, paymentReference: string) => {
+    const res = await fetch(`/api/admin/advertising/invoices/${invoiceId}/payment`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ amountInr, paymentReference }),
+    });
+    if (res.ok) {
+      const json = await res.json();
+      setInvoices((prev) => prev.map((i) => (i.id === invoiceId ? json.invoice : i)));
+      setSelectedInvoice(null);
+      if (billingAdvId) await loadBillingSummary(billingAdvId);
+      showToast(`Payment of ₹${amountInr} recorded.`);
+    } else {
+      const json = await res.json().catch(() => ({}));
+      showToast(json.error || "Failed to record payment.");
+    }
+  };
+
+  const addInvoiceLine = () => {
+    setNewInvoice((prev) => ({
+      ...prev,
+      lineItems: [
+        ...prev.lineItems,
+        { lineType: "cpc" as const, description: "", quantity: 1, unitPriceInr: 0, amountInr: 0 },
+      ],
+    }));
+  };
+
+  const removeInvoiceLine = (idx: number) => {
+    setNewInvoice((prev) => ({
+      ...prev,
+      lineItems: prev.lineItems.filter((_, i) => i !== idx),
+    }));
+  };
+
+  const updateInvoiceLine = (idx: number, field: string, value: string | number) => {
+    setNewInvoice((prev) => {
+      const items = [...prev.lineItems];
+      items[idx] = { ...items[idx], [field]: value };
+      return { ...prev, lineItems: items };
+    });
+  };
+
+  const recordPaymentModal = (inv: AdInvoiceRecord) => {
+    setPaymentModal({ invoiceId: inv.id, balanceInr: inv.balanceInr });
+  };
+
+  const processPayment = async () => {
+    if (!paymentModal) return;
+    const amount = Number((document.getElementById(`pay-amount-${paymentModal.invoiceId}`) as HTMLInputElement)?.value || 0);
+    const ref = (document.getElementById(`pay-ref-${paymentModal.invoiceId}`) as HTMLInputElement)?.value || "";
+    if (!amount || amount <= 0) {
+      showToast("Enter a valid payment amount.");
+      return;
+    }
+    if (!ref) {
+      showToast("Enter a payment reference.");
+      return;
+    }
+    await recordInvoicePayment(paymentModal.invoiceId, amount, ref);
+    setPaymentModal(null);
   };
 
   // --- HANDLERS ---
@@ -2347,6 +2496,360 @@ export function AdminAdvertisingSuite({
       )}
 
       {/* ====================================================================
+          9B. INVOICES & BILLING
+      ==================================================================== */}
+      {activeView === "ad-invoices" && (
+        <div className="space-y-6">
+          <section className="admin-card p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <FileText size={18} className="text-[#163C80]" />
+                <h2 className="text-base font-bold text-[var(--admin-text)]">Advertising Invoices</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInvoiceModal(true)}
+                className="px-4 py-2 rounded-lg bg-[#163C80] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+              >
+                <Plus size={13} /> Create Invoice
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs mb-3">
+              <select
+                className="rounded-lg border border-slate-200 px-2.5 py-2 bg-white"
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setBillingAdvId(v);
+                  void loadInvoices(v === "" ? undefined : v);
+                }}
+              >
+                <option value="">All Advertisers</option>
+                {data.advertisers.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.companyName}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="rounded-lg border border-slate-200 px-2.5 py-2 bg-white"
+                onChange={(e) => void loadInvoices(undefined, e.target.value || undefined)}
+              >
+                <option value="">All Statuses</option>
+                <option value="issued">Issued</option>
+                <option value="paid">Paid</option>
+                <option value="overdue">Overdue</option>
+                <option value="cancelled">Cancelled</option>
+                <option value="refunded">Refunded</option>
+              </select>
+              <span className="text-slate-500 font-mono">
+                {invoices.length} invoice(s)
+              </span>
+              <span className="text-slate-500 font-mono">
+                ₹{invoices.reduce((s, i) => s + i.totalInr, 0).toLocaleString("en-IN")} total
+              </span>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-left text-[11px] uppercase text-slate-500">
+                    <th className="py-2 pr-3">Invoice #</th>
+                    <th className="py-2 px-2">Advertiser</th>
+                    <th className="py-2 px-2 text-right">Subtotal</th>
+                    <th className="py-2 px-2 text-right">Tax (18%)</th>
+                    <th className="py-2 px-2 text-right">Total</th>
+                    <th className="py-2 px-2 text-right">Paid</th>
+                    <th className="py-2 px-2 text-right">Balance</th>
+                    <th className="py-2 pl-2">Status</th>
+                    <th className="py-2 px-2">Due</th>
+                    <th className="py-2 px-2">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 tabular-nums">
+                  {invoices.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} className="py-8 text-center text-slate-500">
+                        No invoices found.
+                      </td>
+                    </tr>
+                  ) : (
+                    invoices.map((inv) => {
+                      const adv = data.advertisers.find((a) => a.id === inv.advertiserId);
+                      const statusColor: Record<AdInvoiceStatus, string> = {
+                        issued: "bg-amber-100 text-amber-800",
+                        paid: "bg-emerald-100 text-emerald-800",
+                        overdue: "bg-red-100 text-red-800",
+                        cancelled: "bg-slate-100 text-slate-800",
+                        refunded: "bg-purple-100 text-purple-800",
+                        draft: "bg-blue-100 text-blue-800",
+                      };
+                      return (
+                        <tr key={inv.id} className="hover:bg-slate-50/50">
+                          <td className="py-2.5 pr-3 font-mono font-bold text-[#163C80]">{inv.invoiceNumber}</td>
+                          <td className="py-2.5 px-2">{adv?.companyName || inv.advertiserName}</td>
+                          <td className="py-2.5 px-2 text-right font-mono">₹{inv.subtotalInr.toLocaleString("en-IN")}</td>
+                          <td className="py-2.5 px-2 text-right font-mono">₹{inv.taxInr.toLocaleString("en-IN")}</td>
+                          <td className="py-2.5 px-2 text-right font-mono font-semibold">₹{inv.totalInr.toLocaleString("en-IN")}</td>
+                          <td className="py-2.5 px-2 text-right font-mono">₹{inv.paidInr.toLocaleString("en-IN")}</td>
+                          <td className="py-2.5 px-2 text-right font-mono font-semibold text-red-600">₹{inv.balanceInr.toLocaleString("en-IN")}</td>
+                          <td className="py-2.5 pl-2">
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${statusColor[inv.status]}`}>
+                              {inv.status}
+                            </span>
+                          </td>
+                            <td className="py-2.5 px-2 font-mono text-slate-600">
+                              {inv.dueDate ? new Date(inv.dueDate).toLocaleDateString("en-IN") : "—"}
+                            </td>
+                          <td className="py-2.5 px-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedInvoice(inv);
+                                if (billingAdvId !== inv.advertiserId) {
+                                  setBillingAdvId(inv.advertiserId);
+                                  void loadBillingSummary(inv.advertiserId);
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold hover:bg-slate-50"
+                            >
+                              View
+                            </button>
+                            {inv.status !== "paid" && (
+                              <button
+                                type="button"
+                                onClick={() => void recordPaymentModal(inv)}
+                                className="px-2.5 py-1 rounded-lg bg-[#163C80] text-white text-xs font-semibold"
+                              >
+                                Record Payment
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {selectedInvoice && (
+            <section className="admin-card p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-[var(--admin-text)]">
+                    Invoice {selectedInvoice.invoiceNumber}
+                  </h3>
+                  <p className="text-xs text-slate-600">
+                    {selectedInvoice.status} · Due{" "}
+                    {selectedInvoice.dueDate ? new Date(selectedInvoice.dueDate).toLocaleDateString("en-IN") : "—"}{" "}
+                    {selectedInvoice.notes ? ` · ${selectedInvoice.notes}` : ""}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedInvoice(null)}
+                  className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:text-slate-900"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs mb-4">
+                <div className="p-3 rounded-lg border border-slate-200 bg-slate-50">
+                  <div className="text-[10px] uppercase text-slate-500 font-semibold">Subtotal</div>
+                  <div className="text-right font-mono font-semibold">₹{selectedInvoice.subtotalInr.toLocaleString("en-IN")}</div>
+                </div>
+                <div className="p-3 rounded-lg border border-slate-200 bg-slate-50">
+                  <div className="text-[10px] uppercase text-slate-500 font-semibold">GST (18%)</div>
+                  <div className="text-right font-mono font-semibold">₹{selectedInvoice.taxInr.toLocaleString("en-IN")}</div>
+                </div>
+                <div className="p-3 rounded-lg border border-slate-200 bg-slate-50">
+                  <div className="text-[10px] uppercase text-slate-500 font-semibold">Total</div>
+                  <div className="text-right font-mono font-semibold text-[#163C80]">₹{selectedInvoice.totalInr.toLocaleString("en-IN")}</div>
+                </div>
+                <div className="p-3 rounded-lg border border-slate-200 bg-slate-50">
+                  <div className="text-[10px] uppercase text-slate-500 font-semibold">Balance</div>
+                  <div className="text-right font-mono font-semibold text-red-600">₹{selectedInvoice.balanceInr.toLocaleString("en-IN")}</div>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-left text-[11px] uppercase text-slate-500">
+                      <th className="py-2 px-2">Line Type</th>
+                      <th className="py-2 px-2">Description</th>
+                      <th className="py-2 px-2 text-right">Qty</th>
+                      <th className="py-2 px-2 text-right">Unit Price</th>
+                      <th className="py-2 px-2 text-right">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {selectedInvoice.lineItems.map((li, idx) => (
+                      <tr key={idx} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-2 font-mono text-slate-600">{li.lineType}</td>
+                        <td className="py-2.5 px-2">{li.description}</td>
+                        <td className="py-2.5 px-2 text-right font-mono">{li.quantity}</td>
+                        <td className="py-2.5 px-2 text-right font-mono">₹{li.unitPriceInr.toLocaleString("en-IN")}</td>
+                        <td className="py-2.5 px-2 text-right font-mono font-bold">₹{li.amountInr.toLocaleString("en-IN")}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {selectedInvoice.status !== "paid" && (
+                <div className="pt-4 border-t border-slate-100">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-3">
+                    Record Payment
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <input
+                      type="number"
+                      placeholder="Amount (₹)"
+                      className="rounded-lg border border-slate-200 px-2.5 py-2 font-mono"
+                      defaultValue={selectedInvoice.balanceInr.toString()}
+                    />
+                    <input
+                      type="text"
+                      placeholder="Reference (e.g. UPI-123)"
+                      className="rounded-lg border border-slate-200 px-2.5 py-2"
+                    />
+                    <button
+                      type="button"
+                      className="px-4 py-2 rounded-lg bg-[#163C80] text-white font-semibold"
+                    >
+                      Confirm Payment
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-slate-500 mt-2">
+                    Payments update advertiser spend and invoice balance in real time.
+                  </p>
+                </div>
+              )}
+            </section>
+          )}
+        </div>
+      )}
+
+      {activeView === "ad-billing" && (
+        <div className="space-y-6">
+          <section className="admin-card p-5 space-y-4">
+            <div className="flex items-center gap-2">
+              <CreditCard size={18} className="text-[#163C80]" />
+              <h2 className="text-base font-bold text-[var(--admin-text)]">Advertiser Billing Summary</h2>
+            </div>
+
+            <div className="space-y-4">
+              <div className="rounded-lg border border-slate-200 p-4 text-xs">
+                <label className="block text-[11px] uppercase tracking-wider text-slate-500 font-semibold mb-2">
+                  Select Advertiser
+                </label>
+                <select
+                  value={billingAdvId}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setBillingAdvId(v);
+                    if (v) void loadBillingSummary(v);
+                  }}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 bg-white"
+                >
+                  <option value="">Choose an advertiser</option>
+                  {data.advertisers.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.companyName} ({a.contactEmail})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {billingSummary && (
+                <div className="space-y-6">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="p-4 rounded-xl border border-slate-200 bg-slate-50">
+                    <div className="text-[10px] uppercase text-slate-500 font-semibold mb-1">Total Invoiced</div>
+                    <div className="text-lg font-mono font-bold text-slate-900">₹{billingSummary.totalInvoicedInr.toLocaleString("en-IN")}</div>
+                  </div>
+                  <div className="p-4 rounded-xl border border-slate-200 bg-slate-50">
+                    <div className="text-[10px] uppercase text-slate-500 font-semibold mb-1">Total Paid</div>
+                    <div className="text-lg font-mono font-bold text-emerald-700">₹{billingSummary.totalPaidInr.toLocaleString("en-IN")}</div>
+                  </div>
+                  <div className="p-4 rounded-xl border border-slate-200 bg-slate-50">
+                    <div className="text-[10px] uppercase text-slate-500 font-semibold mb-1">Outstanding Balance</div>
+                    <div className="text-lg font-mono font-bold text-red-700">₹{billingSummary.totalBalanceInr.toLocaleString("en-IN")}</div>
+                  </div>
+                  <div className="p-4 rounded-xl border border-slate-200 bg-slate-50">
+                    <div className="text-[10px] uppercase text-slate-500 font-semibold mb-1">Paid Invoices</div>
+                    <div className="text-lg font-mono font-bold text-emerald-700">{billingSummary.paidInvoices}</div>
+                  </div>
+                  <div className="p-4 rounded-xl border border-slate-200 bg-slate-50">
+                    <div className="text-[10px] uppercase text-slate-500 font-semibold mb-1">Pending Invoices</div>
+                    <div className="text-lg font-mono font-bold text-amber-700">{billingSummary.pendingInvoices}</div>
+                  </div>
+                  <div className="p-4 rounded-xl border border-slate-200 bg-slate-50">
+                    <div className="text-[10px] uppercase text-slate-500 font-semibold mb-1">Overdue Invoices</div>
+                    <div className="text-lg font-mono font-bold text-red-700">{billingSummary.overdueInvoices}</div>
+                  </div>
+                </div>
+
+                <div className="mt-6 rounded-lg border border-slate-200 p-4 text-xs">
+                  <h3 className="text-sm font-bold text-[var(--admin-text)] mb-3">Recent Invoices</h3>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-left text-[11px] uppercase text-slate-500">
+                          <th className="py-2 pr-3">Invoice #</th>
+                          <th className="py-2 px-2 text-right">Total</th>
+                          <th className="py-2 px-2 text-right">Paid</th>
+                          <th className="py-2 px-2 text-right">Balance</th>
+                          <th className="py-2 pl-2">Status</th>
+                          <th className="py-2 px-2">Due</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {invoices
+                          .filter((i) => i.advertiserId === billingAdvId)
+                          .slice(0, 10)
+                          .map((inv) => {
+                            const statusColor: Record<AdInvoiceStatus, string> = {
+                              issued: "bg-amber-100 text-amber-800",
+                              paid: "bg-emerald-100 text-emerald-800",
+                              overdue: "bg-red-100 text-red-800",
+                              cancelled: "bg-slate-100 text-slate-800",
+                              refunded: "bg-purple-100 text-purple-800",
+                              draft: "bg-blue-100 text-blue-800",
+                            };
+                            return (
+                              <tr key={inv.id}>
+                                <td className="py-2.5 pr-3 font-mono">{inv.invoiceNumber}</td>
+                                <td className="py-2.5 px-2 text-right font-mono">₹{inv.totalInr.toLocaleString("en-IN")}</td>
+                                <td className="py-2.5 px-2 text-right font-mono">₹{inv.paidInr.toLocaleString("en-IN")}</td>
+                                <td className="py-2.5 px-2 text-right font-mono font-semibold text-red-600">₹{inv.balanceInr.toLocaleString("en-IN")}</td>
+                                <td className="py-2.5 pl-2">
+                                  <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${statusColor[inv.status]}`}>
+                                    {inv.status}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-2 font-mono text-slate-600">
+                                  {inv.dueDate ? new Date(inv.dueDate).toLocaleDateString("en-IN") : "—"}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {/* ====================================================================
           9. ADVERTISING SYSTEM SETTINGS
       ==================================================================== */}
       {activeView === "ad-settings" && settingsForm && (
@@ -2531,6 +3034,7 @@ export function AdminAdvertisingSuite({
                 placeholder="ca-pub-3337012180933768"
                 className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono"
               />
+              <span className="text-[10px] text-slate-500 mt-1 block">AdSense not yet approved — ad-serving disabled by default. Publisher ID retained for future approval.</span>
             </label>
           </div>
 
@@ -2540,6 +3044,198 @@ export function AdminAdvertisingSuite({
             </button>
           </div>
         </form>
+      )}
+
+      {/* ====================================================================
+          INVOICE CREATION MODAL
+      ==================================================================== */}
+      {invoiceModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-base font-bold text-slate-900">Create Advertising Invoice</h3>
+              <button
+                type="button"
+                onClick={() => setInvoiceModal(false)}
+                className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:text-slate-900"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={(e) => { e.preventDefault(); void createInvoice(); }} className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <label className="block text-[11px] uppercase tracking-wider text-slate-500 font-semibold">Advertiser</label>
+                  <select
+                    value={newInvoice.advertiserId}
+                    onChange={(e) => setNewInvoice((p) => ({ ...p, advertiserId: e.target.value }))}
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 bg-white"
+                  >
+                    <option value="">Select advertiser</option>
+                    {data.advertisers.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.companyName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="space-y-2">
+                  <label className="block text-[11px] uppercase tracking-wider text-slate-500 font-semibold">Due Date</label>
+                  <input
+                    type="date"
+                    value={newInvoice.dueDate}
+                    onChange={(e) => setNewInvoice((p) => ({ ...p, dueDate: e.target.value }))}
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono bg-white"
+                  />
+                </div>
+              </div>
+              <div className="space-y-2">
+                <label className="block text-[11px] uppercase tracking-wider text-slate-500 font-semibold">Line Items</label>
+                {newInvoice.lineItems.map((li, idx) => (
+                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-5 gap-2 mb-2">
+                    <select
+                      value={li.lineType}
+                      onChange={(e) => updateInvoiceLine(idx, "lineType", e.target.value)}
+                      className="rounded-lg border border-slate-200 px-2 py-1.5 font-mono bg-white"
+                    >
+                      <option value="cpc">CPC</option>
+                      <option value="cpm">CPM</option>
+                      <option value="fixed">Fixed</option>
+                      <option value="exclusive_sponsorship">Exclusive Sponsorship</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={li.description}
+                      onChange={(e) => updateInvoiceLine(idx, "description", e.target.value)}
+                      placeholder="Description"
+                      className="rounded-lg border border-slate-200 px-2 py-1.5 bg-white"
+                    />
+                    <input
+                      type="number"
+                      value={li.quantity}
+                      onChange={(e) => updateInvoiceLine(idx, "quantity", Number(e.target.value) || 1)}
+                      placeholder="Qty"
+                      className="rounded-lg border border-slate-200 px-2 py-1.5 font-mono bg-white"
+                    />
+                    <input
+                      type="number"
+                      value={li.unitPriceInr}
+                      onChange={(e) => updateInvoiceLine(idx, "unitPriceInr", Number(e.target.value) || 0)}
+                      placeholder="Unit Price"
+                      className="rounded-lg border border-slate-200 px-2 py-1.5 font-mono bg-white"
+                    />
+                    <input
+                      type="number"
+                      value={li.amountInr}
+                      onChange={(e) => updateInvoiceLine(idx, "amountInr", Number(e.target.value) || 0)}
+                      placeholder="Amount"
+                      className="rounded-lg border border-slate-200 px-2 py-1.5 font-mono bg-white"
+                    />
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  onClick={addInvoiceLine}
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold hover:bg-slate-50 inline-flex items-center gap-1"
+                >
+                  <Plus size={12} /> Add Line
+                </button>
+              </div>
+              <div className="space-y-2">
+                <label className="block text-[11px] uppercase tracking-wider text-slate-500 font-semibold">Campaign IDs</label>
+                <input
+                  type="text"
+                  value={newInvoice.campaignIds.join(",")}
+                  onChange={(e) => setNewInvoice((p) => ({ ...p, campaignIds: e.target.value.split(",").map((s) => s.trim()).filter(Boolean) }))}
+                  placeholder="camp-1, camp-2"
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono bg-white"
+                />
+                <label className="block text-[11px] uppercase tracking-wider text-slate-500 font-semibold">Notes</label>
+                <input
+                  type="text"
+                  value={newInvoice.notes}
+                  onChange={(e) => setNewInvoice((p) => ({ ...p, notes: e.target.value }))}
+                  placeholder="Invoice notes"
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 bg-white"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setInvoiceModal(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-[#163C80] text-white font-semibold"
+                >
+                  Create Invoice
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ====================================================================
+          RECORD PAYMENT MODAL
+      ==================================================================== */}
+      {paymentModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-base font-bold text-slate-900">Record Payment</h3>
+              <button
+                type="button"
+                onClick={() => setPaymentModal(null)}
+                className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:text-slate-900"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="space-y-4 text-xs">
+              <div className="space-y-2">
+                <label className="block text-[11px] uppercase tracking-wider text-slate-500 font-semibold">Amount (₹)</label>
+                <input
+                  id={`pay-amount-${paymentModal.invoiceId}`}
+                  type="number"
+                  defaultValue={paymentModal.balanceInr.toString()}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono bg-white"
+                />
+              </div>
+              <div className="space-y-2">
+                <label className="block text-[11px] uppercase tracking-wider text-slate-500 font-semibold">Payment Reference</label>
+                <input
+                  id={`pay-ref-${paymentModal.invoiceId}`}
+                  type="text"
+                  placeholder="e.g. UPI-REF-12345"
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 bg-white"
+                />
+              </div>
+              <p className="text-[10px] text-slate-500">
+                Balance due: ₹{paymentModal.balanceInr.toLocaleString("en-IN")}
+              </p>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPaymentModal(null)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 bg-white text-slate-700 font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={processPayment}
+                  className="px-4 py-2 rounded-lg bg-[#163C80] text-white font-semibold"
+                >
+                  Confirm Payment
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* ====================================================================

@@ -324,13 +324,6 @@ function AdSenseUnit({
     const el = insRef.current;
     if (!pushedRef.current) {
       pushedRef.current = true;
-      try {
-        const w = window as Window & { adsbygoogle?: unknown[] };
-        w.adsbygoogle = w.adsbygoogle || [];
-        w.adsbygoogle.push({});
-      } catch {
-        // AdSense script blocked or pending approval
-      }
     }
 
     if (!el) return;
@@ -425,18 +418,7 @@ function AdSenseUnit({
 }
 
   if (unit.type === "adsense") {
-    return (
-      <AdSenseUnit
-        unit={unit}
-        dim={dim}
-        isAstroTheme={isAstroTheme}
-        isCompact={isCompact}
-        containerBg={containerBg}
-        labelTone={labelTone}
-        className={className}
-        onAdFillStatus={onAdFillStatus}
-      />
-    );
+    return null;
   }
 
   return (

@@ -85,7 +85,27 @@ export default defineConfig(() => {
         workbox: {
           importScripts: ['/monetag-loader.js'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}'],
+          // Shell-only precache: images are runtime-cached (below) instead of
+          // being downloaded on SW install. Keeps first-visit SW install at
+          // ~2-3 MB rather than the full bundled-image payload.
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          // Route chunks are loaded on demand and runtime-cached below
+          // instead of precached, so SW install stays shell-only.
+          globIgnores: [
+            '**/AdminCmsPage-*.js',
+            '**/AdminCmsPage-*.css',
+            '**/KidsLearningPage-*.js',
+            '**/ElectionsPage-*.js',
+            '**/AstrologyPage-*.js',
+            '**/ArticleReaderPage-*.js',
+            '**/CategoryAndInstitutionalPages-*.js',
+            '**/PolicyAndCompliancePages-*.js',
+            '**/TrendingPage-*.js',
+            '**/StoriesHubAndModal-*.js',
+            '**/AuthAndPricing-*.js',
+            '**/PortalsPages-*.js',
+            '**/ReaderProfilePage-*.js',
+          ],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [
             /^\/api\//,
@@ -96,6 +116,44 @@ export default defineConfig(() => {
             /^\/ads\.txt(\?.*)?$/,
           ],
           runtimeCaching: [
+            {
+              // Hashed JS chunks (lazy routes): safe to cache-first because
+              // a new deploy emits new hashed URLs.
+              urlPattern: ({ url }: { url: URL }) =>
+                url.origin === self.location.origin &&
+                url.pathname.startsWith("/assets/") &&
+                url.pathname.endsWith(".js"),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'js-chunks-cache',
+                expiration: {
+                  maxEntries: 80,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              // Same-origin bundled images (kids covers, zodiac, heroes).
+              // Cross-origin R2 article media is intentionally NOT cached
+              // here so editorial image updates stay fresh.
+              urlPattern: ({ url }: { url: URL }) =>
+                url.origin === self.location.origin &&
+                /\.(?:jpg|jpeg|png|webp|avif|svg)$/i.test(url.pathname),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'bundled-images-cache',
+                expiration: {
+                  maxEntries: 120,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -127,7 +185,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),

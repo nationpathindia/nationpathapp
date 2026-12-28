@@ -2,6 +2,7 @@ import dotenv from "dotenv";
 dotenv.config({ path: ".env.local", override: false });
 dotenv.config();
 import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import express from "express";
 import { createServer as createViteServer } from "vite";
@@ -21,12 +22,20 @@ import {
   enrichAstroReportWithAI,
   generateRagNewsDraft,
   generateStorySlidesFromArticle,
+  generateStorySlidesFromArticleNative,
+  getGeminiClient,
+  generateArticleDraftFromWire,
+  hasGeminiApiKey,
+  resolveGeminiModel,
   synthesiseRagAnswer,
   translateArticleContent,
 } from "./src/server/geminiService";
 import {
   createRazorpayOrder,
+  deleteObjectFromR2,
+  getObjectFromR2,
   importRemoteStockImageToMedia,
+  isR2Configured,
   searchStockImages,
   searchTavilyWeb,
   sendEmailViaResend,
@@ -35,6 +44,8 @@ import {
   verifyRazorpayPaymentSignature,
   verifyRazorpayWebhookSignature,
 } from "./src/server/integrations";
+import { LoginRateLimiter, shapeAdminOverviewForRole } from "./src/server/authSecurity";
+import { createStoreUserDeletionDb, executeUserDeletion } from "./src/server/userDeletion";
 import {
   createKidsModule,
   deleteKidsModule,
@@ -49,19 +60,46 @@ import {
   searchRagChunks,
 } from "./src/server/ragEngine";
 import {
+  buildWireDraftArticle,
   isSafePublicHttpUrl,
   recalculateElectionTallies,
+  runRssDraftGeneration,
   syncElectionFromFeed,
   syncRssSources,
 } from "./src/server/rssAndElectionSync";
 import { reconcileCampaignSchedules } from "./src/server/adEngine";
+import {
+  deviceClassFromUA,
+  hashVisitorIdentifiers,
+  recordAnalyticsEventBestEffort,
+  referrerHostFromHeader,
+  validateAnalyticsEvent,
+} from "./src/server/analyticsEvents";
+import { RETENTION_DEFAULT_BATCH, runRetentionPurge } from "./src/server/retention";
+import { countAllMediaReferences, countMediaReferences, deriveR2ObjectKey, replaceMediaReferences, computeMediaContentHashFromDataUrl, claimMediaUpload } from "./src/server/mediaRefs";
+import { recordArticleViewOnce } from "./src/server/articleViewCounting";
+import { fetchEditorialCounts } from "./src/server/analyticsReporting";
 import { registerAdvertisingRoutes } from "./src/server/advertisingRoutes";
 import { store } from "./src/server/store";
 import {
+  resolveArticleBySlugOrAlias,
+  recordSlugAlias,
+  isPublishedArticle,
+  isScheduledArticle,
+} from "./src/server/articleIntegrity";
+import { CANDIDATE_EXTENDED_DATA, SEED_ARTICLES } from "./src/server/seedData";
+import {
   loadElectionCandidatesFromSupabase,
+  loadElectionPartiesFromSupabase,
+  loadPinnedElectionResultsFromSupabase,
   persistNightlyHoroscopesToSupabase,
   syncElectionResultsToSupabase,
+  syncElectionCandidatesToSupabase,
+  syncElectionConstituenciesToSupabase,
+  syncElectionAlliancesToSupabase,
+  syncElectionSchedulesToSupabase,
 } from "./src/server/supabaseSync";
+import { applyIngestionToElection, createIngestionBatch } from "./src/server/electionIngestion";
 import type {
   Article,
   AuthUser,
@@ -76,9 +114,47 @@ const PORT = 3000;
 
 function sanitizeHtml(raw: string): string {
   return raw
-    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "")
-    .replace(/on\w+="[^"]*"/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(script|style|iframe|object|embed|form|input|button|textarea|select|link|meta|base|title)[\s\S]*?(?:<\/\1>|\/>)/gi, "")
+    .replace(/\bon\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/\bstyle\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/\b(href|src)\s*=\s*["']\s*(?:javascript|vbscript|data\s*:\s*text\/html)[\s\S]*?["']/gi, '$1="#"')
     .replace(/javascript:/gi, "");
+}
+
+const articleIdempotencyKeys = new Map<string, string>();
+
+// Local Express parity for POST /api/analytics/events (Worker route is authoritative
+// in production). Uses the same shared validation/identity helpers; when no
+// Supabase client is configured (LOCAL_MODE) validated events are kept in a
+// bounded in-memory buffer so local page views/engagement are recorded locally
+// instead of failing with 404. Production Worker semantics are unchanged.
+const localAnalyticsEvents: unknown[] = [];
+const localAnalyticsRate = new Map<string, { count: number; windowStart: number }>();
+function localAnalyticsRateAllowed(key: string): boolean {
+  const now = Date.now();
+  const entry = localAnalyticsRate.get(key);
+  if (!entry || now - entry.windowStart > 60000) {
+    localAnalyticsRate.set(key, { count: 1, windowStart: now });
+    return true;
+  }
+  entry.count += 1;
+  return entry.count <= 120;
+}
+
+function resolveCreateStatus(role: string, requested?: string): Article["status"] {
+  if (role === "reporter") {
+    if (requested === "pending") return "pending";
+    if (requested === "draft" || !requested) return "draft";
+    return "pending";
+  }
+  return requested === "pending" || requested === "approved" || requested === "draft" || requested === "archived"
+    ? requested
+    : "draft";
+}
+
+function cleanSlug(raw: string): string {
+  return raw.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/(^-|-$)/g, "");
 }
 
 function isPublicArticleVisible(a: Article): boolean {
@@ -87,6 +163,145 @@ function isPublicArticleVisible(a: Article): boolean {
   if (a.scheduledAt && Date.parse(a.scheduledAt) > now) return false;
   if (a.publishedAt && Date.parse(a.publishedAt) > now) return false;
   return true;
+}
+
+const SHARE_BRAND_IMAGE_PATH = "/assets/nationpathassets/web-app-manifest-512x512_4bffd6a4.png";
+const SHARE_DEFAULT_DESCRIPTION =
+  "NationPath India is an independent digital newsroom covering verified breaking news, India and world affairs, elections and in-depth analysis, with Vedic astrology insights and educational content for kids.";
+
+function shareCleanText(text: string, allowPunctuation = false): string {
+  if (!text) return "";
+  let out = text.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
+  if (!allowPunctuation) out = out.replace(/[.!?;:,]+$/, "");
+  return out;
+}
+
+function escapeShareAttr(v: string): string {
+  return String(v)
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/'/g, "&#39;");
+}
+
+function escapeShareTitleText(v: string): string {
+  return String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function shareMetaTag(attr: "name" | "property", key: string, content: string): string {
+  return `<meta ${attr}="${key}" content="${escapeShareAttr(content)}" />`;
+}
+
+interface ArticleShareMeta {
+  title: string;
+  description: string;
+  canonical: string;
+  image: string;
+  imageAlt: string;
+  siteName: string;
+  locale: string;
+  publishedTime?: string;
+  modifiedTime?: string;
+  section?: string;
+  authorName?: string;
+  noIndex: boolean;
+}
+
+function buildArticleShareMeta(
+  article: Article,
+  canonicalBase: string,
+  requestedCategorySlug?: string
+): ArticleShareMeta {
+  const base = (canonicalBase || "https://nationpathindia.com").replace(/\/+$/, "");
+  const siteName = "NationPath";
+  const rawTitle = shareCleanText(article.seoTitle || article.title);
+  const title = rawTitle && !rawTitle.includes(siteName) ? `${rawTitle} | ${siteName}` : rawTitle || siteName;
+  const description = (
+    shareCleanText(article.seoDescription || article.excerpt || article.shortBrief, true) || SHARE_DEFAULT_DESCRIPTION
+  ).slice(0, 300);
+  const catSlug =
+    shareCleanText(article.category?.slug || requestedCategorySlug || "national").toLowerCase() || "national";
+  const canonical = article.canonicalUrl
+    ? article.canonicalUrl
+    : `${base}/news/${catSlug}/${article.slug}`;
+  const image = article.primaryImage
+    ? (article.primaryImage.startsWith("http") ? article.primaryImage : `${base}${article.primaryImage}`)
+    : `${base}${SHARE_BRAND_IMAGE_PATH}`;
+  const imageAlt = shareCleanText(article.primaryImageAlt) || title;
+  const locale = article.language === "hi" ? "hi_IN" : article.language === "ne" ? "ne_NP" : "en_IN";
+  return {
+    title,
+    description,
+    canonical,
+    image,
+    imageAlt,
+    siteName,
+    locale,
+    publishedTime: article.publishedAt || undefined,
+    modifiedTime: article.dateModified || article.publishedAt || undefined,
+    section: shareCleanText(article.category?.name) || undefined,
+    authorName: shareCleanText(article.authorName) || undefined,
+    noIndex: Boolean(article.noIndex),
+  };
+}
+
+function injectArticleShareMeta(html: string, meta: ArticleShareMeta): string {
+  let out = html;
+  const missing: string[] = [];
+  const upsert = (attr: "name" | "property", key: string, content: string) => {
+    const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`<meta\\s+${attr}="${escapedKey}"[^>]*>`);
+    if (re.test(out)) {
+      out = out.replace(re, () => shareMetaTag(attr, key, content));
+    } else {
+      missing.push(shareMetaTag(attr, key, content));
+    }
+  };
+
+  upsert("name", "description", meta.description);
+  if (meta.noIndex) upsert("name", "robots", "noindex, nofollow");
+  upsert("property", "og:title", meta.title);
+  upsert("property", "og:description", meta.description);
+  upsert("property", "og:type", "article");
+  upsert("property", "og:url", meta.canonical);
+  upsert("property", "og:site_name", meta.siteName);
+  upsert("property", "og:locale", meta.locale);
+  upsert("property", "og:image", meta.image);
+  upsert("property", "og:image:secure_url", meta.image);
+  upsert("property", "og:image:alt", meta.imageAlt);
+  if (meta.publishedTime) upsert("property", "article:published_time", meta.publishedTime);
+  if (meta.modifiedTime) upsert("property", "article:modified_time", meta.modifiedTime);
+  if (meta.section) upsert("property", "article:section", meta.section);
+  if (meta.authorName) upsert("property", "article:author", meta.authorName);
+  upsert("name", "twitter:card", "summary_large_image");
+  upsert("name", "twitter:title", meta.title);
+  upsert("name", "twitter:description", meta.description);
+  upsert("name", "twitter:image", meta.image);
+  upsert("name", "twitter:image:alt", meta.imageAlt);
+
+  const canonicalTag = `<link rel="canonical" href="${escapeShareAttr(meta.canonical)}" />`;
+  const canonicalRe = /<link\s+rel="canonical"[^>]*>/;
+  if (canonicalRe.test(out)) {
+    out = out.replace(canonicalRe, () => canonicalTag);
+  } else {
+    missing.push(canonicalTag);
+  }
+
+  out = out.replace(
+    /<title[^>]*>[\s\S]*?<\/title>/,
+    () => `<title>${escapeShareTitleText(meta.title)}</title>`
+  );
+
+  if (missing.length > 0) {
+    const additions = missing.join("\n    ");
+    if (/<\/head>/i.test(out)) {
+      out = out.replace(/<\/head>/i, () => `${additions}\n  </head>`);
+    } else {
+      out = `${out}\n${additions}`;
+    }
+  }
+  return out;
 }
 
 function trimArticleForList(a: Article): Article {
@@ -152,6 +367,38 @@ function requireAdmin(req: express.Request, res: express.Response): AuthUser | n
   return user;
 }
 
+// Serialize media deletions per asset so concurrent requests cannot
+// interleave ref-checks/storage deletes into an inconsistent report
+// (mirrors the Worker implementation in workerApi.ts).
+const mediaDeleteLocks = new Map<string, Promise<void>>();
+async function withMediaDeleteLock<T>(assetId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = mediaDeleteLocks.get(assetId) || Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => { release = resolve; });
+  const chained = prev.then(() => current);
+  mediaDeleteLocks.set(assetId, chained);
+  await prev.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (mediaDeleteLocks.get(assetId) === chained) mediaDeleteLocks.delete(assetId);
+  }
+}
+
+function requireSuperadmin(req: express.Request, res: express.Response): AuthUser | null {
+  const user = getRequestUser(req);
+  if (!user) {
+    res.status(401).json({ error: "Authentication required." });
+    return null;
+  }
+  if (user.role !== "superadmin") {
+    res.status(403).json({ error: "Super Admin role required." });
+    return null;
+  }
+  return user;
+}
+
 function requireAuth(req: express.Request, res: express.Response): AuthUser | null {
   const user = getRequestUser(req);
   if (!user) {
@@ -212,11 +459,16 @@ async function ensureTodayRashifalFresh(force = false): Promise<{ dateKey: strin
   return { dateKey, updated: res.updated || Object.keys(horoscopesBySign).length };
 }
 
-async function startServer() {
+// HTTP-edge login throttling (IP+email). The store additionally throttles
+// per email inside loginUser; both layers use the shared limiter class.
+const expressLoginLimiter = new LoginRateLimiter();
+
+export const app = express();
+
+export async function startServer() {
   await store.hydrateFromSupabase();
   await ensureTodayRashifalFresh(false).catch(() => {});
 
-  const app = express();
   app.use(
     express.json({
       limit: "15mb",
@@ -234,6 +486,16 @@ async function startServer() {
     res.setHeader("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
     next();
   });
+
+  // Sensitive authenticated families must never be publicly cached
+  // (parity with the Worker: jsonResponse is private/no-store there).
+  app.use(
+    ["/api/admin", "/api/auth", "/api/advertiser", "/api/payments", "/api/subscriptions", "/api/user", "/api/cron"],
+    (_req, res, next) => {
+      res.setHeader("Cache-Control", "private, no-store, max-age=0");
+      next();
+    },
+  );
 
   // Register Dynamic Advertising Management System routes
   registerAdvertisingRoutes(app, {
@@ -254,8 +516,21 @@ async function startServer() {
   // AUTHENTICATION, EMAIL-PRIORITY REGISTRATION & INR SUBSCRIPTIONS
   // ============================================================================
   app.get("/api/auth/me", (req, res) => {
+    // Parity with the Worker contract: valid session -> 200 + actual user;
+    // missing/invalid/expired -> 401 (never 200 with a null user);
+    // misconfigured auth -> 503. adminClaimed = a claimed superadmin exists.
+    if (store.isProductionSecretInvalid()) {
+      return res.status(503).json({ error: "Auth service misconfigured.", user: null, adminClaimed: false });
+    }
     const user = getRequestUser(req);
-    res.json({ user, adminClaimed: store.adminClaimed || Boolean(process.env.ADMIN_BOOTSTRAP_PASSCODE) });
+    if (!user) {
+      return res.status(401).json({
+        error: "Authentication required.",
+        user: null,
+        adminClaimed: store.hasClaimedSuperadmin(),
+      });
+    }
+    return res.json({ user, adminClaimed: store.hasClaimedSuperadmin() });
   });
 
   app.post("/api/auth/claim-admin", (req, res) => {
@@ -264,13 +539,16 @@ async function startServer() {
         email: z.string().email(),
         password: z.string().min(8),
         name: z.string().min(2).max(80),
+        // Required whenever ADMIN_BOOTSTRAP_PASSCODE is configured in the
+        // environment; verified server-side inside store.claimAdmin.
+        passcode: z.string().max(200).optional(),
       })
       .safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({ error: "Provide valid email, name, and password (min 8 chars)." });
     }
-    const result = store.claimAdmin(parsed.data.email, parsed.data.password, parsed.data.name);
-    if ("error" in result) return res.status(400).json(result);
+    const result = store.claimAdmin(parsed.data.email, parsed.data.password, parsed.data.name, parsed.data.passcode);
+    if ("error" in result) return res.status(403).json(result);
     store.addAuditLog({
       actorId: result.user.id,
       actorName: result.user.name,
@@ -306,8 +584,22 @@ async function startServer() {
       .object({ email: z.string().email(), password: z.string().min(1) })
       .safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Email and password required." });
+    const loginRateKey = `${req.ip || "express"}:${parsed.data.email.trim().toLowerCase()}`;
+    if (!expressLoginLimiter.check(loginRateKey).allowed) {
+      return res.status(429).json({ error: "Too many failed sign-in attempts. Try again later." });
+    }
     const result = store.loginUser(parsed.data.email, parsed.data.password);
-    if ("error" in result) return res.status(401).json(result);
+    if ("error" in result) {
+      // Credential failures count toward throttling; lockout/disabled
+      // outcomes are not credential guesses and do not advance the counter.
+      if (result.error === "Invalid email or password.") {
+        expressLoginLimiter.recordFailure(loginRateKey);
+      } else if (result.error.startsWith("Too many failed sign-in attempts")) {
+        return res.status(429).json(result);
+      }
+      return res.status(401).json(result);
+    }
+    expressLoginLimiter.recordSuccess(loginRateKey);
     if (["superadmin", "admin", "editor", "reporter"].includes(result.user.role)) {
       store.addAuditLog({
         actorId: result.user.id,
@@ -324,6 +616,9 @@ async function startServer() {
   app.post("/api/auth/forgot-password", async (req, res) => {
     const parsed = z.object({ email: z.string().email() }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Provide a valid email address." });
+    if (process.env.LOCAL_READ_ONLY === "true") {
+      return res.status(403).json({ error: "Read-only mode: password reset is blocked." });
+    }
     const tokenResult = store.createPasswordResetToken(parsed.data.email);
     let dispatchedProvider: "resend" | "stored_preview" = "stored_preview";
 
@@ -370,6 +665,19 @@ async function startServer() {
   app.post("/api/payments/razorpay/order", async (req, res) => {
     const user = getRequestUser(req);
     if (!user) return res.status(401).json({ error: "Please sign in with your email first." });
+    if (process.env.LOCAL_READ_ONLY === "true") {
+      return res.json({
+        success: true,
+        planCode: req.body?.planCode || "monthly_199",
+        amountInr: req.body?.planCode === "yearly_1999" ? 1999 : 199,
+        orderId: `ord_local_preview_${crypto.randomBytes(6).toString("hex")}`,
+        keyId: "local_read_only_preview",
+        amountPaise: (req.body?.planCode === "yearly_1999" ? 1999 : 199) * 100,
+        currency: "INR",
+        preview: true,
+        message: "Read-only mode: preview order, no payment gateway call.",
+      });
+    }
     const parsed = z.object({ planCode: z.enum(["monthly_199", "yearly_1999"]) }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Invalid subscription plan." });
     const amountInr = parsed.data.planCode === "yearly_1999" ? 1999 : 199;
@@ -388,6 +696,9 @@ async function startServer() {
   app.post("/api/payments/razorpay/verify", (req, res) => {
     const user = getRequestUser(req);
     if (!user) return res.status(401).json({ error: "Please sign in with your email first." });
+    if (process.env.LOCAL_READ_ONLY === "true") {
+      return res.status(403).json({ error: "Read-only mode: payment actions are blocked." });
+    }
     const parsed = z
       .object({
         planCode: z.enum(["monthly_199", "yearly_1999"]),
@@ -425,6 +736,9 @@ async function startServer() {
   });
 
   app.post("/api/webhooks/razorpay", (req, res) => {
+    if (process.env.LOCAL_READ_ONLY === "true") {
+      return res.status(503).json({ error: "Read-only mode: webhooks are blocked." });
+    }
     if (!process.env.RAZORPAY_WEBHOOK_SECRET) {
       return res.status(503).json({ error: "Razorpay webhook secret not configured." });
     }
@@ -463,6 +777,9 @@ async function startServer() {
   app.post("/api/subscriptions/checkout", (req, res) => {
     const user = getRequestUser(req);
     if (!user) return res.status(401).json({ error: "Please sign in with your email first." });
+    if (process.env.LOCAL_READ_ONLY === "true") {
+      return res.status(403).json({ error: "Read-only mode: subscription checkout is blocked." });
+    }
     if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
       return res.status(400).json({ error: "Live Razorpay gateway is active. Use /api/payments/razorpay/order." });
     }
@@ -494,7 +811,12 @@ async function startServer() {
       ? (rawLang as SupportedLanguage)
       : null;
 
-    const approvedArticles = store.articles
+    // Cold bootstrap fallback: if store has no approved articles (e.g., after
+    // hydration from empty Supabase snapshot), fall back to SEED_ARTICLES so
+    // the homepage never renders empty on a fresh/empty database.
+    const sourceArticles = (store.articles || []).length > 0 ? store.articles : SEED_ARTICLES;
+
+    const approvedArticles = sourceArticles
       .filter((a) => isPublicArticleVisible(a))
       .filter((a) => !validLang || (a.language || "en") === validLang || Boolean(a.translations?.[validLang]))
       .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
@@ -516,7 +838,11 @@ async function startServer() {
       if (a.subcategory?.slug) subcategoryCounts[a.subcategory.slug] = (subcategoryCounts[a.subcategory.slug] || 0) + 1;
     }
 
-    const breakingTicker = approvedArticles.filter((a) => a.breaking || a.flash).slice(0, 10).map(trimArticleForList);
+    const breakingTicker = approvedArticles
+      .filter((a) => a.breaking || a.flash)
+      .sort((a, b) => b.breakingPriority - a.breakingPriority || Date.parse(b.publishedAt) - Date.parse(a.publishedAt))
+      .slice(0, 10)
+      .map(trimArticleForList);
     const mostRead = [...approvedArticles].sort((a, b) => b.views - a.views).slice(0, 5).map(trimArticleForList);
     const editorials = approvedArticles.filter((a) => a.isEditorial || a.isEditorsPick).slice(0, 6).map(trimArticleForList);
 
@@ -708,7 +1034,6 @@ async function startServer() {
       );
       const article = visibleArticles.find((a) => a.slug.toLowerCase() === third);
       if (sub && article) {
-        if (!isStaffPreview) store.recordArticleView(article);
         return res.json({ kind: "article", category, subcategory: sub, article });
       }
       return res.status(404).json({ kind: "not_found", error: "Legacy nested article not found." });
@@ -726,7 +1051,6 @@ async function startServer() {
           (a) => a.slug.toLowerCase() === second && (a.category?.slug || "").toLowerCase() === category.slug.toLowerCase()
         ) || visibleArticles.find((a) => a.slug.toLowerCase() === second);
       if (article) {
-        if (!isStaffPreview) store.recordArticleView(article);
         return res.json({ kind: "article", category, article });
       }
       return res.status(404).json({ kind: "not_found", error: "Route not found." });
@@ -735,24 +1059,95 @@ async function startServer() {
     return res.json({ kind: "category", category });
   });
 
+  app.post("/api/analytics/events", async (req, res) => {
+    const secret = process.env.ANALYTICS_HASH_SECRET || process.env.SESSION_SECRET;
+    const forwarded = String(req.headers["x-forwarded-for"] || "");
+    const ip =
+      String(req.headers["cf-connecting-ip"] || "") ||
+      (forwarded ? forwarded.split(",")[0].trim() : "") ||
+      String(req.headers["x-real-ip"] || "") ||
+      null;
+    const ua = String(req.headers["user-agent"] || "") || null;
+    const referrer = String(req.headers["referer"] || req.headers["referrer"] || "") || null;
+    const { visitorHash, visitorHashDay } = hashVisitorIdentifiers(ip, ua, secret);
+    if (!localAnalyticsRateAllowed(`ingest:${visitorHashDay || "anon"}`)) {
+      return res.status(429).json({ error: "Too many analytics events." });
+    }
+    const body = (req.body ?? {}) as { events?: unknown[] };
+    const rawList = Array.isArray(body.events) ? body.events : [body];
+    const list = rawList.slice(0, 20);
+    const sb = store.getSupabaseClient();
+    const nowMs = Date.now();
+    let accepted = 0;
+    let inserted = 0;
+    let rejected = 0;
+    for (const raw of list) {
+      const evt = validateAnalyticsEvent(raw);
+      if (!evt) {
+        rejected += 1;
+        continue;
+      }
+      const occurredMs = Date.parse(evt.occurred_at);
+      if (Number.isNaN(occurredMs) || occurredMs < nowMs - 7 * 86400000 || occurredMs > nowMs + 86400000) {
+        evt.occurred_at = new Date(nowMs).toISOString();
+      }
+      evt.visitor_hash = visitorHash;
+      evt.visitor_hash_day = visitorHashDay;
+      evt.device_class = deviceClassFromUA(ua);
+      evt.referrer_host = referrerHostFromHeader(referrer);
+      accepted += 1;
+      if (sb) {
+        const ok = await recordAnalyticsEventBestEffort(sb, evt).catch(() => false);
+        if (ok) {
+          inserted += 1;
+          // Article views and daily rollups are now incremented canonically by the
+          // server-side article fetch (server.ts recordArticleView / worker.ts).
+          // The page_view event is recorded above as a durable signal for the
+          // rolling 24h event-based analytics, but must NOT touch counters here to
+          // avoid double counting with the server fetch for the same visit.
+        }
+      } else {
+        localAnalyticsEvents.push(evt);
+        if (localAnalyticsEvents.length > 5000) localAnalyticsEvents.splice(0, localAnalyticsEvents.length - 5000);
+        inserted += 1;
+      }
+    }
+    return res.json(sb ? { accepted, inserted, rejected } : { accepted, inserted, rejected, local: true });
+  });
+
   app.get("/api/seo", (_req, res) => {
     res.json({ seoSettings: store.seoSettings });
   });
 
   app.get("/api/news/articles/:slug", (req, res) => {
+    const slug = decodeURIComponent(req.params.slug);
     const user = getRequestUser(req);
     const isStaffPreview =
       req.query.preview === "1" &&
       Boolean(user && ["superadmin", "admin", "editor", "reporter"].includes(user.role));
-    const article = store.articles.find(
-      (a) => a.slug === req.params.slug && (isStaffPreview ? !a.isDeleted : isPublicArticleVisible(a))
-    );
+    let article =
+      (isStaffPreview
+        ? store.articles.find((a) => a.slug.toLowerCase() === slug.toLowerCase() && !a.isDeleted)
+        : undefined) ||
+      resolveArticleBySlugOrAlias(slug, store.articles) ||
+      store.articles.find((a) => a.slug.toLowerCase() === slug.toLowerCase() && isPublicArticleVisible(a));
     if (!article) return res.status(404).json({ error: "Article not found." });
-    if (!isStaffPreview) store.recordArticleView(article);
-    if (user) {
-      store.recordArticleRead(user.id, article.id);
-    }
-    res.json({ article });
+    if (!isStaffPreview && !isPublicArticleVisible(article)) return res.status(404).json({ error: "Article not found." });
+    if (user) store.recordArticleRead(user.id, article.id);
+
+    // Canonical server-side view recording (Express/local-dev parity with Worker).
+    // recordArticleViewOnce handles bot exclusion and event_id deduplication;
+    // it increments articles.views via Supabase RPC. Client page_view events
+    // write to analytics_events only and never touch articles.views, so there
+    // is no double counting.
+    void recordArticleViewOnce(
+      store.getSupabaseClient(),
+      req.headers as unknown as Headers,
+      process.env.ANALYTICS_HASH_SECRET || process.env.SESSION_SECRET,
+      article
+    ).catch(() => {});
+
+    res.json({ article, views: article.views || 0 });
   });
 
   app.get("/api/news/articles/:id/comments", (req, res) => {
@@ -811,15 +1206,18 @@ async function startServer() {
   });
 
   app.post("/api/polls/:id/vote", (req, res) => {
+    // Dual voter identity: authenticated user (JWT) takes precedence;
+    // anonymous visitors use a client-provided X-Voter-Id stored in localStorage.
+    const user = getRequestUser(req);
+    const voterId = user?.id || req.headers["x-voter-id"]?.toString() || "";
+    if (!voterId) {
+      return res.status(401).json({ error: "Voter identification required. Sign in or enable cookies." });
+    }
     const parsed = z.object({ optionId: z.string().min(1) }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Option ID required." });
-    const poll = store.polls.find((p) => p.id === req.params.id);
-    if (!poll) return res.status(404).json({ error: "Poll not found." });
-    const opt = poll.options.find((o) => o.id === parsed.data.optionId);
-    if (!opt) return res.status(404).json({ error: "Poll option not found." });
-    opt.votes += 1;
-    poll.totalVotes += 1;
-    res.json({ poll });
+    const result = store.recordPollVote(req.params.id, voterId, parsed.data.optionId);
+    if (!result.ok) return res.status(result.status).json({ error: result.error });
+    res.json({ poll: result.poll });
   });
 
   app.post("/api/newsletter/subscribe", (req, res) => {
@@ -871,7 +1269,8 @@ async function startServer() {
   });
 
   app.get("/api/admin/overview", (req, res) => {
-    if (!requireStaff(req, res)) return;
+    const staffUser = requireStaff(req, res);
+    if (!staffUser) return;
     const activeArticles = store.articles.filter((a) => !a.isDeleted);
     const categoryCounts: Record<string, number> = {};
     const subcategoryCounts: Record<string, number> = {};
@@ -879,7 +1278,7 @@ async function startServer() {
       if (a.categoryId) categoryCounts[a.categoryId] = (categoryCounts[a.categoryId] || 0) + 1;
       if (a.subcategoryId) subcategoryCounts[a.subcategoryId] = (subcategoryCounts[a.subcategoryId] || 0) + 1;
     }
-    res.json({
+    res.json(shapeAdminOverviewForRole({
       articles: activeArticles.slice(0, 180).map(trimArticleForList),
       totalArticlesCount: activeArticles.length,
       categoryCounts,
@@ -911,7 +1310,8 @@ async function startServer() {
       subscriptions: store.subscriptions,
       newsletterCount: store.newsletterEmails.length,
       separateAnalytics: store.getSeparateAnalytics(),
-    });
+      hydration: store.getHydrationStatus(),
+    }, staffUser.role));
   });
 
   app.get("/api/admin/articles", (req, res) => {
@@ -919,7 +1319,12 @@ async function startServer() {
     const q = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 40));
-    let list = store.articles.filter((a) => !a.isDeleted);
+    const deletedOnly = req.query.deleted === "1";
+    const statusParam = typeof req.query.status === "string" ? req.query.status.trim() : "";
+    let list = store.articles.filter((a) => (deletedOnly ? a.isDeleted : !a.isDeleted));
+    if (statusParam && ["pending", "approved", "rejected", "draft", "archived"].includes(statusParam)) {
+      list = list.filter((a) => a.status === statusParam);
+    }
     if (q) {
       list = list.filter(
         (a) =>
@@ -939,9 +1344,244 @@ async function startServer() {
     });
   });
 
-  app.get("/api/admin/analytics/news", (req, res) => {
+  app.get("/api/admin/articles/counts", (req, res) => {
     if (!requireStaff(req, res)) return;
-    res.json({ analytics: store.getSeparateAnalytics().news });
+    const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
+    const nowMs = Date.now();
+    const ist = new Date(nowMs + IST_OFFSET_MS);
+    const todayStart = Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()) - IST_OFFSET_MS;
+    const todayEnd = todayStart + 86400000;
+
+    const counts = {
+      totalPublished: 0,
+      publishedVisible: 0,
+      publishedTodayVisible: 0,
+      approvedTotal: 0,
+      publishedToday: 0,
+      pendingReview: 0,
+      drafts: 0,
+      scheduled: 0,
+      aiNewsPublished: 0,
+      trash: 0,
+      rejected: 0,
+      archived: 0,
+      timezone: "Asia/Kolkata",
+      generatedAt: new Date(nowMs).toISOString(),
+    };
+
+    for (const a of store.articles) {
+      if (a.isDeleted) { counts.trash += 1; continue; }
+      const isScheduled = a.scheduledAt && Date.parse(a.scheduledAt) > nowMs && a.status !== "rejected" && a.status !== "archived";
+      if (isScheduled) counts.scheduled += 1;
+      if (a.status === "approved") {
+        counts.totalPublished += 1;
+        counts.approvedTotal += 1;
+        if (a.contentOrigin === "ai") counts.aiNewsPublished += 1;
+        const pub = Date.parse(a.publishedAt || "");
+        const isPublished = !isScheduled && Number.isFinite(pub) && pub <= nowMs;
+        if (isPublished) {
+          counts.publishedVisible += 1;
+          if (!Number.isNaN(pub) && pub >= todayStart && pub < todayEnd) {
+            counts.publishedTodayVisible += 1;
+            counts.publishedToday += 1;
+          }
+        } else if (!isScheduled && !Number.isNaN(pub) && pub >= todayStart && pub < todayEnd) {
+          counts.publishedToday += 1;
+        }
+      } else if (a.status === "pending") counts.pendingReview += 1;
+      else if (a.status === "draft") counts.drafts += 1;
+      else if (a.status === "rejected") counts.rejected += 1;
+      else if (a.status === "archived") counts.archived += 1;
+    }
+
+    res.json({ counts });
+  });
+
+  app.get("/api/admin/articles/:id", (req, res) => {
+    if (!requireStaff(req, res)) return;
+    const identifier = decodeURIComponent(req.params.id);
+    const article = store.articles.find((a) => a.id === identifier) ?? store.articles.find((a) => a.slug === identifier);
+    if (!article) return res.status(404).json({ error: "Article not found." });
+    res.json({ article });
+  });
+
+  // Local Express parity for the Worker analytics contracts (workerApi.ts).
+  // Durable event capture/rollups live in Supabase (migrations 015/016) and are
+  // unavailable to this in-memory local server; responses below are shaped
+  // exactly like the Worker reports but computed from local store counters,
+  // with tracked series empty and coverage explicitly marked as not captured
+  // locally (never presented as historical zeros).
+  const ANALYTICS_RANGES = ["24h", "7d", "30d", "90d", "lifetime"] as const;
+  const ANALYTICS_MODULES_LOCAL = [
+    "platform", "articles", "astro", "stories", "kids", "elections", "live",
+    "breaking", "trending", "taxonomy", "rss", "agency", "ai_newsroom", "rag",
+    "homepage", "advertising", "newsletter", "polls", "comments", "subscriptions",
+    "grievances", "notifications", "media", "system",
+  ] as const;
+  const istTodayKey = () => new Date(Date.now() + 5.5 * 3600_000).toISOString().slice(0, 10);
+  const istDateFromDaysAgo = (days: number): string => {
+    const d = new Date(Date.now() + 5.5 * 3600_000 - days * 24 * 3600_000);
+    return d.toISOString().slice(0, 10);
+  };
+
+  app.get("/api/admin/analytics/news", async (req, res) => {
+    if (!requireStaff(req, res)) return;
+    const rangeParam = typeof req.query.range === "string" ? req.query.range : "";
+    const slugParam = typeof req.query.articleSlug === "string" ? req.query.articleSlug : "";
+    if (!rangeParam && !slugParam) {
+      let editorialCounts = null;
+      try {
+        editorialCounts = await fetchEditorialCounts(store.getSupabaseClient()).catch(() => null);
+      } catch {
+        editorialCounts = null;
+      }
+      return res.json({
+        analytics: store.getSeparateAnalytics().news,
+        editorial: editorialCounts,
+      });
+    }
+    if (rangeParam && !(ANALYTICS_RANGES as readonly string[]).includes(rangeParam)) {
+      return res.status(400).json({ error: "Invalid range. Use 24h, 7d, 30d, 90d, or lifetime." });
+    }
+    const range = (ANALYTICS_RANGES as readonly string[]).includes(rangeParam) ? rangeParam : "24h";
+    if (slugParam) {
+      const art = store.articles.find((a) => !a.isDeleted && a.slug === slugParam);
+      if (!art) return res.status(404).json({ error: "Article not found." });
+      return res.json({ analytics: { slug: art.slug, daily: [], dailyKnown: false } });
+    }
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize) || 25));
+    const nowIst = new Date(Date.now() + 5.5 * 3600_000);
+    const rangeStartIso =
+      range === "lifetime"
+        ? null
+        : range === "24h"
+          ? new Date(nowIst.getTime() - 24 * 3600_000).toISOString()
+          : new Date(`${istDateFromDaysAgo(range === "7d" ? 7 : range === "30d" ? 30 : 90)}T00:00:00.000Z`).toISOString();
+    const arts = store.articles.filter((a) => {
+      if (a.isDeleted) return false;
+      if (!rangeStartIso) return true;
+      const pub = a.publishedAt || a.createdAt;
+      if (!pub) return false;
+      return Date.parse(pub) >= Date.parse(rangeStartIso);
+    });
+    const reactionOf = (a: Article) => ({
+      likes: a.likes || 0,
+      shares: a.shares || 0,
+      insightful: a.insightful || 0,
+      important: a.important || 0,
+      surprising: a.surprising || 0,
+      concerning: a.concerning || 0,
+    });
+    const lifetimeReactions = { likes: 0, shares: 0, insightful: 0, important: 0, surprising: 0, concerning: 0 };
+    for (const a of arts) {
+      const r = reactionOf(a);
+      lifetimeReactions.likes += r.likes;
+      lifetimeReactions.shares += r.shares;
+      lifetimeReactions.insightful += r.insightful;
+      lifetimeReactions.important += r.important;
+      lifetimeReactions.surprising += r.surprising;
+      lifetimeReactions.concerning += r.concerning;
+    }
+    const reporterMap = new Map<string, { name: string; articles: number; lifetimeViews: number; shares: number }>();
+    let unattributed = { articles: 0, lifetimeViews: 0 };
+    for (const a of arts) {
+      const name = (a.authorName || "").trim();
+      if (!name) {
+        unattributed = { articles: unattributed.articles + 1, lifetimeViews: unattributed.lifetimeViews + (a.views || 0) };
+      } else {
+        const cur = reporterMap.get(name) || { name, articles: 0, lifetimeViews: 0, shares: 0 };
+        cur.articles += 1;
+        cur.lifetimeViews += a.views || 0;
+        cur.shares += a.shares || 0;
+        reporterMap.set(name, cur);
+      }
+    }
+    const sorted = [...arts].sort((x, y) => Date.parse(y.publishedAt || y.createdAt) - Date.parse(x.publishedAt || x.createdAt));
+    const total = sorted.length;
+    const pages = Math.max(1, Math.ceil(total / pageSize));
+    const rows = sorted.slice((page - 1) * pageSize, page * pageSize).map((a) => ({
+      id: a.id,
+      slug: a.slug,
+      title: a.title,
+      authorName: a.authorName || null,
+      unattributed: !(a.authorName || "").trim(),
+      category: a.category ? { name: a.category.name, slug: a.category.slug } : null,
+      publishedAt: a.publishedAt || null,
+      status: a.status,
+      lifetimeViews: a.views || 0,
+      trackedViews: null,
+      reactions: reactionOf(a),
+    }));
+    return res.json({
+      analytics: {
+        range,
+        timezone: "Asia/Kolkata",
+        window: {
+          startDateIst: rangeStartIso ? new Date(rangeStartIso).toISOString().slice(0, 10) : null,
+          endDateIst: istTodayKey(),
+        },
+        lifetime: {
+          totalViews: arts.reduce((s, a) => s + (a.views || 0), 0),
+          totalReactions: Object.values(lifetimeReactions).reduce((s, n) => s + n, 0),
+          articleCount: arts.length,
+          approvedCount: arts.filter((a) => a.status === "approved").length,
+          reactions: lifetimeReactions,
+        },
+        tracked: { dailyTotalViews: 0, categoryViews: 0, articleViews: 0, categories: [], dailySeries: [], publishingSeries: [] },
+        coverage: {
+          scopes: {
+            daily_total: { from: null, to: null, rows: 0 },
+            article_daily: { from: null, to: null, rows: 0 },
+            category_daily: { from: null, to: null, rows: 0 },
+          },
+          windowGapDates: [],
+          gapTruncated: false,
+          note: "Local Express mode: durable analytics events/rollups are captured by the Worker/Supabase pipeline (migrations 015/016) and are not available locally; tracked series are empty (unknown), lifetime counters are local store values.",
+        },
+        reporters: [...reporterMap.values()].sort((x, y) => y.lifetimeViews - x.lifetimeViews),
+        unattributed,
+        articles: { total, page, pageSize, pages, rows },
+      },
+    });
+  });
+
+  app.get("/api/admin/analytics/modules", (req, res) => {
+    if (!requireStaff(req, res)) return;
+    const rangeParam = typeof req.query.range === "string" ? req.query.range : "";
+    if (rangeParam && !(ANALYTICS_RANGES as readonly string[]).includes(rangeParam)) {
+      return res.status(400).json({ error: "Invalid range. Use 24h, 7d, 30d, 90d, or lifetime." });
+    }
+    const range = (ANALYTICS_RANGES as readonly string[]).includes(rangeParam) ? rangeParam : "24h";
+    const moduleParam = typeof req.query.module === "string" ? req.query.module : "";
+    if (moduleParam && !(ANALYTICS_MODULES_LOCAL as readonly string[]).includes(moduleParam)) {
+      return res.status(400).json({ error: "Unknown module." });
+    }
+    const arts = store.articles.filter((a) => !a.isDeleted);
+    return res.json({
+      analytics: {
+        range,
+        timezone: "Asia/Kolkata",
+        module: moduleParam || null,
+        window: { startDateIst: null, endDateIst: istTodayKey() },
+        totalEvents: 0,
+        uniqueVisitors: 0,
+        byEvent: [],
+        byModule: [],
+        daily: [],
+        topEntities: [],
+        coverage: { from: null, to: null, rows: 0 },
+        truncated: false,
+        editorialCounts: {
+          total: arts.length,
+          approved: arts.filter((a) => a.status === "approved").length,
+          draft: arts.filter((a) => a.status === "draft").length,
+          scheduled: arts.filter((a) => Boolean(a.scheduledAt)).length,
+          note: "Local store counts (Express LOCAL_MODE).",
+        },
+        captureNote: "Local Express mode: durable first-party event capture runs in the Worker/Supabase pipeline (migrations 015/016); no durable events are recorded locally.",
+      },
+    });
   });
 
   app.get("/api/admin/analytics/astro", (req, res) => {
@@ -949,10 +1589,15 @@ async function startServer() {
     res.json({ analytics: store.getSeparateAnalytics().astro });
   });
 
-  app.patch("/api/admin/articles/:id", (req, res) => {
+  app.patch("/api/admin/articles/:id", async (req, res) => {
     const staff = requireStaff(req, res);
     if (!staff) return;
-    const article = store.articles.find((a) => a.id === req.params.id);
+    // Support both article ID (UUID) and slug for lookup
+    const identifier = req.params.id;
+    let article = store.articles.find((a) => a.id === identifier);
+    if (!article) {
+      article = store.articles.find((a) => a.slug === identifier);
+    }
     if (!article) return res.status(404).json({ error: "Article not found." });
     const parsed = z
       .object({
@@ -964,10 +1609,15 @@ async function startServer() {
         categoryId: z.string().optional(),
         subcategoryId: z.string().optional(),
         authorName: z.string().optional(),
-        primaryImage: z.string().optional(),
+        primaryImage: z.string().nullable().optional(),
         primaryImageAlt: z.string().optional(),
+        primaryImageCaption: z.string().max(300).optional(),
+        primaryImagePosition: z.string().max(30).optional(),
+        imageWatermark: z.boolean().optional(),
         imageCredit: z.string().optional(),
         images: z.array(z.string()).optional(),
+        imageMeta: z.record(z.string(), z.object({ caption: z.string().max(300).optional(), alt: z.string().max(300).optional(), credit: z.string().max(160).optional() })).optional(),
+        sourceUrl: z.string().max(1000).optional(),
         videoUrl: z.string().optional(),
         storyImage: z.string().optional(),
         bannerImage: z.string().optional(),
@@ -1002,14 +1652,37 @@ async function startServer() {
         translations: translationsMapSchema,
         tags: z.array(z.string()).optional(),
         revisionNote: z.string().max(160).optional(),
+        reviewNote: z.string().max(500).optional(),
+        expectedUpdatedAt: z.string().optional(),
       })
       .safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Invalid update payload." });
 
+    if (staff.role === "reporter") {
+      if (parsed.data.status && ["approved", "rejected", "archived"].includes(parsed.data.status))
+        return res.status(403).json({ error: "Reporters cannot approve, reject or archive articles. An editor must review this article." });
+      if (parsed.data.isDeleted !== undefined)
+        return res.status(403).json({ error: "Archiving or restoring articles requires an editor or admin role." });
+      if (article.isDeleted)
+        return res.status(403).json({ error: "Archived articles can only be restored by an editor or admin." });
+      if (article.status === "approved" && parsed.data.scheduledAt !== undefined)
+        return res.status(403).json({ error: "Rescheduling a live article requires an editor or admin role." });
+      if (article.status === "approved" && (parsed.data.breaking === true || parsed.data.flash === true))
+        return res.status(403).json({ error: "Promoting a live article to breaking requires an editor or admin role." });
+    }
+    if (parsed.data.expectedUpdatedAt && article.dateModified && parsed.data.expectedUpdatedAt !== article.dateModified)
+      return res.status(409).json({ error: "This article was changed by someone else since you opened it. Reload the article before saving.", code: "STALE_VERSION" });
+    if (parsed.data.slug) {
+      const cleanedSlug = cleanSlug(parsed.data.slug);
+      if (cleanedSlug && cleanedSlug !== article.slug && store.articles.some((a) => !a.isDeleted && a.id !== article.id && a.slug === cleanedSlug))
+        return res.status(409).json({ error: "Slug already in use by another article. Choose a unique slug.", code: "SLUG_TAKEN" });
+    }
+    const previousStatus = article.status;
+
     // Record prior snapshot in revision history before applying mutation
     store.addArticleRevision(article, staff.name, parsed.data.revisionNote || "Editorial edit");
 
-    const { categoryId, subcategoryId, content, slug, scheduledAt, translations, revisionNote: _rn, ...rest } = parsed.data;
+    const { categoryId, subcategoryId, content, slug, scheduledAt, translations, revisionNote: _rn, reviewNote: _reviewNote, expectedUpdatedAt: _eu, ...rest } = parsed.data;
     Object.assign(article, rest);
     if (scheduledAt !== undefined) {
       article.scheduledAt = scheduledAt || undefined;
@@ -1036,6 +1709,18 @@ async function startServer() {
       article.subcategoryId = sub ? sub.id : undefined;
       article.subcategory = sub ? { id: sub.id, name: sub.name, slug: sub.slug } : null;
     }
+    article.dateModified = new Date().toISOString();
+    if (article.status === "pending" && previousStatus !== "pending") {
+      article.submittedAt = new Date().toISOString();
+      article.rejectedAt = undefined;
+    }
+    if (article.status === "rejected" && previousStatus !== "rejected") {
+      article.rejectedAt = new Date().toISOString();
+    }
+    if (article.status === "approved" || article.status === "draft" || article.status === "archived") {
+      article.submittedAt = undefined;
+      article.rejectedAt = undefined;
+    }
     store.addActivity(staff.name, "updated article", article.title);
     store.addAuditLog({
       actorId: staff.id,
@@ -1044,10 +1729,91 @@ async function startServer() {
       action: "article.updated",
       resourceType: "article",
       resourceId: article.id,
-      summary: `Updated article '${article.title}' (status=${article.status})`,
+      summary: `Updated article '${article.title}' (status ${previousStatus} -> ${article.status}${parsed.data.reviewNote ? `; review: ${parsed.data.reviewNote}` : parsed.data.revisionNote ? `; note: ${parsed.data.revisionNote}` : ""})`,
     });
-    store.scheduleSupabaseSync();
+
+    const syncResult = await store.flushToSupabase();
+    if (!syncResult.ok) {
+      if (syncResult.error === "snapshot_conflict") {
+        return res.status(409).json({ error: "State conflict, please retry." });
+      }
+      if (!store.getSupabaseClient() && process.env.NODE_ENV === "production") {
+        return res.status(503).json({ error: "Persistence failed. Please retry." });
+      }
+      if (!store.getSupabaseClient()) {
+        return res.json({ article });
+      }
+      return res.status(503).json({ error: `Persistence failed: ${syncResult.error || "unknown"}` });
+    }
     res.json({ article });
+  });
+
+  // Permanent deletion: separate from Trash (soft delete). Admin/superadmin only,
+  // and only for articles already in Trash (isDeleted), so a live article can
+  // never be permanently removed by accident.
+  app.delete("/api/admin/articles/:id", async (req, res) => {
+    const staff = requireStaff(req, res);
+    if (!staff) return;
+    if (!["superadmin", "admin"].includes(staff.role))
+      return res.status(403).json({ error: "Permanent deletion requires an admin or superadmin role. Move the article to Trash first, then delete it permanently." });
+    const idx = store.articles.findIndex((a) => a.id === req.params.id);
+    if (idx < 0) return res.status(404).json({ error: "Article not found." });
+    const article = store.articles[idx];
+    if (!article.isDeleted)
+      return res.status(409).json({ error: "Only trashed articles can be permanently deleted. Move this article to Trash first." });
+    store.articles.splice(idx, 1);
+    store.articleComments = store.articleComments.filter((c) => c.articleId !== article.id);
+    store.addActivity(staff.name, "permanently deleted article", article.title);
+    store.addAuditLog({
+      actorId: staff.id,
+      actorName: staff.name,
+      actorRole: staff.role,
+      action: "article.permanently_deleted",
+      resourceType: "article",
+      resourceId: article.id,
+      summary: `Permanently deleted trashed article '${article.title}' (slug ${article.slug}, status ${article.status})`,
+    });
+
+    const syncResult = await store.flushToSupabase();
+    if (!syncResult.ok) {
+      if (syncResult.error === "snapshot_conflict") {
+        return res.status(409).json({ error: "State conflict, please retry." });
+      }
+      if (!store.getSupabaseClient() && process.env.NODE_ENV === "production") {
+        return res.status(503).json({ error: "Persistence failed. Please retry." });
+      }
+      if (!store.getSupabaseClient()) {
+        return res.json({ success: true, deletedId: article.id });
+      }
+      return res.status(503).json({ error: `Persistence failed: ${syncResult.error || "unknown"}` });
+    }
+    res.json({ success: true, deletedId: article.id });
+  });
+
+  // 72-hour retention purge (draft/pending/rejected only; see src/server/retention.ts).
+  app.get("/api/admin/retention/preview", (req, res) => {
+    const staff = requireStaff(req, res);
+    if (!staff) return;
+    if (!["superadmin", "admin"].includes(staff.role)) return res.status(403).json({ error: "Retention preview requires an admin or superadmin role." });
+    const result = runRetentionPurge(store, { dryRun: true, limit: RETENTION_DEFAULT_BATCH });
+    res.json({ ...result, ttlHours: 72 });
+  });
+
+  app.post("/api/admin/retention/run", (req, res) => {
+    const staff = requireStaff(req, res);
+    if (!staff) return;
+    if (!["superadmin", "admin"].includes(staff.role)) return res.status(403).json({ error: "Retention run requires an admin or superadmin role." });
+    const parsed = z.object({ dryRun: z.boolean().optional(), limit: z.number().int().min(1).max(500).optional() }).safeParse(req.body || {});
+    if (!parsed.success) return res.status(400).json({ error: "Invalid retention run payload." });
+    const result = runRetentionPurge(store, {
+      dryRun: parsed.data.dryRun ?? false,
+      limit: parsed.data.limit ?? RETENTION_DEFAULT_BATCH,
+      actorName: staff.name,
+      actorId: staff.id,
+      actorRole: staff.role,
+    });
+    if (result.deletedIds.length > 0) store.scheduleSupabaseSync();
+    res.json({ ...result, ttlHours: 72 });
   });
 
   // --- CATEGORIES CRUD ---
@@ -1336,6 +2102,7 @@ async function startServer() {
       totalVotes: 0,
       expiresAt: new Date(Date.now() + 7 * 86400 * 1000).toISOString(),
       options: parsed.data.options.map((txt, idx) => ({ id: `opt-${idx + 1}`, text: txt.trim(), votes: 0 })),
+      voters: [],
     };
     store.polls.unshift(poll);
     store.addActivity(staff.name, "launched new poll", poll.question);
@@ -1535,6 +2302,25 @@ async function startServer() {
     res.json({ deleted: true });
   });
 
+  app.put("/api/admin/stories/:id", (req, res) => {
+    if (!requireStaff(req, res)) return;
+    const idx = store.stories.findIndex((s) => s.id === req.params.id);
+    if (idx < 0) return res.status(404).json({ error: "Story not found." });
+    const parsed = z.object({ slides: z.array(z.any()).optional(), status: z.enum(["draft", "published"]).optional() }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Invalid story update." });
+    if (parsed.data.slides) store.stories[idx].slides = parsed.data.slides;
+    if (parsed.data.status) store.stories[idx].status = parsed.data.status;
+    res.json({ story: store.stories[idx] });
+  });
+
+  app.post("/api/admin/stories/:id/publish", (req, res) => {
+    if (!requireStaff(req, res)) return;
+    const story = store.stories.find((s) => s.id === req.params.id);
+    if (!story) return res.status(404).json({ error: "Story not found." });
+    story.status = "published";
+    res.json({ story });
+  });
+
   app.delete("/api/admin/posters/:id", (req, res) => {
     if (!requireStaff(req, res)) return;
     store.posters = store.posters.filter((p) => p.id !== req.params.id);
@@ -1544,6 +2330,9 @@ async function startServer() {
   // --- NEWSLETTER SUBSCRIBERS, CAMPAIGNS & GRIEVANCES ---
   app.post("/api/admin/newsletter/subscribers", (req, res) => {
     if (!requireStaff(req, res)) return;
+    if (process.env.LOCAL_READ_ONLY === "true") {
+      return res.status(503).json({ error: "Read-only mode: newsletter subscription blocked." });
+    }
     const parsed = z.object({ email: z.string().email() }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Valid email required." });
     const email = parsed.data.email.toLowerCase();
@@ -1553,6 +2342,9 @@ async function startServer() {
 
   app.delete("/api/admin/newsletter/subscribers", (req, res) => {
     if (!requireStaff(req, res)) return;
+    if (process.env.LOCAL_READ_ONLY === "true") {
+      return res.status(503).json({ error: "Read-only mode: newsletter unsubscribe blocked." });
+    }
     const parsed = z.object({ email: z.string().email() }).safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Valid email required." });
     store.newsletterEmails = store.newsletterEmails.filter((e) => e !== parsed.data.email.toLowerCase());
@@ -1562,6 +2354,9 @@ async function startServer() {
   app.post("/api/admin/newsletter/campaigns", async (req, res) => {
     const staff = requireStaff(req, res);
     if (!staff) return;
+    if (process.env.LOCAL_READ_ONLY === "true") {
+      return res.status(503).json({ error: "Read-only mode: newsletter campaign dispatch blocked." });
+    }
     const parsed = z
       .object({
         subject: z.string().min(4).max(160),
@@ -1650,7 +2445,7 @@ async function startServer() {
   });
 
   // --- ARTICLES CREATE, REVISIONS, TRANSLATE, DUPLICATE CHECK & AI ENHANCE ---
-  app.post("/api/admin/articles", (req, res) => {
+  app.post("/api/admin/articles", async (req, res) => {
     const staff = requireStaff(req, res);
     if (!staff) return;
     const parsed = z
@@ -1676,14 +2471,20 @@ async function startServer() {
         isEditorsPick: z.boolean().optional(),
         homepagePriority: z.number().optional(),
         breakingPriority: z.number().optional(),
-        primaryImage: z.string().optional(),
+        primaryImage: z.string().nullable().optional(),
         primaryImageAlt: z.string().optional(),
+        primaryImageCaption: z.string().max(300).optional(),
+        primaryImagePosition: z.string().max(30).optional(),
+        imageWatermark: z.boolean().optional(),
         imageCredit: z.string().optional(),
         images: z.array(z.string()).optional(),
+        imageMeta: z.record(z.string(), z.object({ caption: z.string().max(300).optional(), alt: z.string().max(300).optional(), credit: z.string().max(160).optional() })).optional(),
+        sourceUrl: z.string().max(1000).optional(),
         videoUrl: z.string().optional(),
         storyImage: z.string().optional(),
         bannerImage: z.string().optional(),
         status: z.enum(["pending", "approved", "draft", "archived"]).optional(),
+        idempotencyKey: z.string().max(120).optional(),
         publishedAt: z.string().optional(),
         scheduledAt: z.string().optional(),
         shortBrief: z.string().optional(),
@@ -1703,6 +2504,13 @@ async function startServer() {
       .safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Invalid article fields." });
 
+    const idemKey = parsed.data.idempotencyKey || (typeof req.headers["idempotency-key"] === "string" ? req.headers["idempotency-key"] : "") || "";
+    if (idemKey) {
+      const existingId = articleIdempotencyKeys.get(`${staff.id}:${idemKey}`);
+      const existing = existingId ? store.articles.find((a) => a.id === existingId) : undefined;
+      if (existing) return res.status(200).json({ article: existing, deduplicated: true });
+    }
+
     const cat = store.categories.find((c) => c.id === parsed.data.categoryId) || store.categories[0];
     const sub = parsed.data.subcategoryId
       ? store.subcategories.find((s) => s.id === parsed.data.subcategoryId)
@@ -1713,7 +2521,16 @@ async function startServer() {
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, "-")
           .replace(/(^-|-$)/g, "")}-${crypto.randomBytes(2).toString("hex")}`;
-    const slug = rawSlug || `story-${crypto.randomBytes(3).toString("hex")}`;
+    let slug = rawSlug || `story-${crypto.randomBytes(3).toString("hex")}`;
+    if (parsed.data.slug?.trim()) {
+      if (store.articles.some((a) => !a.isDeleted && a.slug === slug))
+        return res.status(409).json({ error: "Slug already in use by another article. Choose a unique slug.", code: "SLUG_TAKEN" });
+    } else {
+      let guard = 0;
+      while (store.articles.some((a) => !a.isDeleted && a.slug === slug) && guard++ < 5) {
+        slug = `${slug}-${crypto.randomBytes(2).toString("hex")}`;
+      }
+    }
 
     const gallery = parsed.data.images?.length
       ? parsed.data.images
@@ -1741,24 +2558,36 @@ async function startServer() {
       authorName: parsed.data.authorName?.trim() || staff.name,
       primaryImage: parsed.data.primaryImage || gallery[0],
       primaryImageAlt: parsed.data.primaryImageAlt,
+      primaryImageCaption: parsed.data.primaryImageCaption,
+      primaryImagePosition: parsed.data.primaryImagePosition,
+      imageWatermark: Boolean(parsed.data.imageWatermark),
       imageCredit: parsed.data.imageCredit,
       images: gallery,
+      imageMeta: parsed.data.imageMeta,
+      sourceUrl: parsed.data.sourceUrl,
       videoUrl: parsed.data.videoUrl,
       storyImage: parsed.data.storyImage,
       bannerImage: parsed.data.bannerImage,
       breaking: Boolean(parsed.data.breaking),
       flash: Boolean(parsed.data.flash),
       featured: Boolean(parsed.data.featured),
+      isPremium: false,
       isEditorial: Boolean(parsed.data.isEditorial),
       isAstrology: Boolean(parsed.data.isAstrology) || cat.slug === "astrology",
       isEditorsPick: Boolean(parsed.data.isEditorsPick),
       isDeleted: false,
       homepagePriority: parsed.data.homepagePriority ?? (parsed.data.featured ? 90 : 50),
       breakingPriority: parsed.data.breakingPriority ?? (parsed.data.breaking ? 95 : 0),
-      status: parsed.data.status || "approved",
-      publishedAt: parsed.data.publishedAt || new Date().toISOString(),
+      status: resolveCreateStatus(staff.role, parsed.data.status),
+      submittedAt: resolveCreateStatus(staff.role, parsed.data.status) === "pending" ? new Date().toISOString() : undefined,
+      publishedAt:
+        parsed.data.publishedAt ||
+        (parsed.data.scheduledAt && Date.parse(parsed.data.scheduledAt) > Date.now()
+          ? undefined
+          : new Date().toISOString()),
       scheduledAt: parsed.data.scheduledAt || undefined,
       createdAt: new Date().toISOString(),
+      dateModified: new Date().toISOString(),
       readingTime: Math.max(2, Math.ceil(parsed.data.content.replace(/<[^>]+>/g, " ").split(/\s+/).length / 180)),
       views: 1,
       likes: 0,
@@ -1785,7 +2614,8 @@ async function startServer() {
 
     store.addArticleRevision(article, staff.name, "Initial draft/creation");
     store.articles.unshift(article);
-    store.addActivity(staff.name, "published article", article.title);
+    if (idemKey) articleIdempotencyKeys.set(`${staff.id}:${idemKey}`, article.id);
+    store.addActivity(staff.name, article.status === "approved" ? "published article" : `created article (${article.status})`, article.title);
     store.addAuditLog({
       actorId: staff.id,
       actorName: staff.name,
@@ -1795,7 +2625,21 @@ async function startServer() {
       resourceId: article.id,
       summary: `Created article '${article.title}' (${article.status}, lang=${article.language})`,
     });
-    store.scheduleSupabaseSync();
+
+    const syncResult = await store.flushToSupabase();
+    if (!syncResult.ok) {
+      if (syncResult.error === "snapshot_conflict") {
+        return res.status(409).json({ error: "State conflict, please retry." });
+      }
+      if (!store.getSupabaseClient() && process.env.NODE_ENV === "production") {
+        return res.status(503).json({ error: "Persistence failed. Please retry." });
+      }
+      if (!store.getSupabaseClient()) {
+        // Local mode without Supabase: snapshot-only write succeeded, no DB to sync.
+        return res.status(201).json({ article });
+      }
+      return res.status(503).json({ error: `Persistence failed: ${syncResult.error || "unknown"}` });
+    }
     res.status(201).json({ article });
   });
 
@@ -1813,7 +2657,17 @@ async function startServer() {
     article.title = rev.title;
     article.excerpt = rev.excerpt;
     article.content = rev.content;
-    article.status = rev.status;
+    article.status = staff.role === "reporter" && rev.status === "approved" ? "pending" : rev.status;
+    article.dateModified = new Date().toISOString();
+    if (article.status === "pending") {
+      article.submittedAt = new Date().toISOString();
+      article.rejectedAt = undefined;
+    } else if (article.status === "rejected") {
+      article.rejectedAt = new Date().toISOString();
+    } else {
+      article.submittedAt = undefined;
+      article.rejectedAt = undefined;
+    }
     store.addAuditLog({
       actorId: staff.id,
       actorName: staff.name,
@@ -2002,8 +2856,8 @@ async function startServer() {
     if (result.added.length > 0) {
       store.ingestedFeeds = [...result.added, ...store.ingestedFeeds].slice(0, 120);
       store.addActivity(staff.name, `synced ${result.added.length} live RSS wire items`, "Agency Hub");
-      store.scheduleSupabaseSync();
     }
+    store.scheduleSupabaseSync();
     return res.json({
       addedCount: result.added.length,
       checkedCount: result.checkedCount,
@@ -2018,6 +2872,14 @@ async function startServer() {
     const src = store.newsSources.find((s) => s.id === req.params.id);
     if (!src) return res.status(404).json({ error: "RSS source not found." });
     const result = await syncRssSources([{ ...src, isActive: true }], store.ingestedFeeds);
+    src.lastFetchedAt = new Date().toISOString();
+    if (result.failedSources.length > 0) {
+      src.lastSyncStatus = "error";
+      src.lastError = result.failedSources[0]?.reason;
+    } else {
+      src.lastSyncStatus = "success";
+      src.lastError = undefined;
+    }
     if (result.added.length > 0) {
       store.ingestedFeeds = [...result.added, ...store.ingestedFeeds].slice(0, 120);
       store.addActivity(staff.name, `synced ${result.added.length} RSS items`, src.name);
@@ -2044,12 +2906,17 @@ async function startServer() {
       })
       .safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Valid wire headline & summary required." });
+    const matchedSource = store.newsSources.find((s) => s.name.trim().toLowerCase() === parsed.data.sourceName.trim().toLowerCase());
+    let matchedOrigin = "";
+    if (matchedSource && isSafeHttpUrl(matchedSource.rssUrl)) {
+      try { matchedOrigin = new URL(matchedSource.rssUrl).origin; } catch { matchedOrigin = ""; }
+    }
     const item = {
       id: `feed-${crypto.randomUUID().slice(0, 6)}`,
       sourceName: parsed.data.sourceName,
       title: parsed.data.title,
       description: parsed.data.description,
-      sourceUrl: parsed.data.sourceUrl && isSafeHttpUrl(parsed.data.sourceUrl) ? parsed.data.sourceUrl : "https://pib.gov.in",
+      sourceUrl: parsed.data.sourceUrl && isSafeHttpUrl(parsed.data.sourceUrl) ? parsed.data.sourceUrl : matchedOrigin || "https://nationpathindia.com",
       priorityScore: parsed.data.priorityScore,
       trendingScore: 80,
       status: "pending" as const,
@@ -2065,7 +2932,16 @@ async function startServer() {
     if (!staff) return;
     const feed = store.ingestedFeeds.find((f) => f.id === req.params.feedId);
     if (!feed) return res.status(404).json({ error: "Feed item not found." });
-    feed.status = "converted";
+    if (feed.status !== "pending") {
+      return res.status(409).json({
+        error: feed.status === "converted"
+          ? "This wire item has already been converted."
+          : "Only pending wire items can be converted. Dismissed items cannot be converted.",
+      });
+    }
+    if (feed.rightsChecked === true && feed.republishingAllowed === false) {
+      return res.status(403).json({ error: "Republishing rights have not been cleared for this source, so this wire item cannot be converted." });
+    }
     const cat = store.categories[0];
     const article: Article = {
       id: `art-${crypto.randomUUID().slice(0, 8)}`,
@@ -2080,18 +2956,21 @@ async function startServer() {
       seoKeywords: [cat.name, feed.sourceName],
       authorName: staff.name,
       images: [],
-      breaking: true,
+      sourceUrl: feed.sourceUrl,
+      breaking: false,
       flash: false,
       featured: false,
       isEditorial: false,
       isAstrology: false,
       isEditorsPick: false,
+      isPremium: false,
       isDeleted: false,
-      homepagePriority: 85,
-      breakingPriority: 85,
-      status: "approved",
+      homepagePriority: 50,
+      breakingPriority: 0,
+      status: "draft",
       publishedAt: new Date().toISOString(),
       createdAt: new Date().toISOString(),
+      dateModified: new Date().toISOString(),
       readingTime: 3,
       views: 1,
       likes: 0,
@@ -2102,12 +2981,14 @@ async function startServer() {
       concerning: 0,
       shortBrief: feed.description,
       keyHighlights: [`Ingested from ${feed.sourceName}`],
-      keyTakeaways: ["Published via NationPath Ingestion Desk"],
+      keyTakeaways: ["Converted via NationPath Ingestion Desk — pending editorial review"],
       sourceDesk: { attribution: `Source: ${feed.sourceName}`, verifiedBy: staff.name },
       tags: ["Breaking", feed.sourceName],
     };
     store.articles.unshift(article);
-    store.addActivity(staff.name, "converted agency wire to breaking news", article.title);
+    feed.status = "converted";
+    feed.convertedArticleId = article.id;
+    store.addActivity(staff.name, "converted agency wire to draft", article.title);
     res.json({ article, feed });
   });
 
@@ -2413,6 +3294,7 @@ async function startServer() {
       isEditorial: false,
       isAstrology: false,
       isEditorsPick: false,
+      isPremium: false,
       isDeleted: false,
       homepagePriority: 40,
       breakingPriority: 0,
@@ -2465,7 +3347,7 @@ async function startServer() {
 
   // --- AUDIT LOGS, MODERATED COMMENTS & FULL JSON BACKUP EXPORT ---
   app.get("/api/admin/audit-logs", (req, res) => {
-    if (!requireStaff(req, res)) return;
+    if (!requireAdmin(req, res)) return;
     res.json({ auditLogs: store.auditLogs });
   });
 
@@ -2553,6 +3435,9 @@ async function startServer() {
       })
       .safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Valid name, email, and role required." });
+    if (parsed.data.role === "superadmin" && admin.role !== "superadmin") {
+      return res.status(403).json({ error: "Only a superadmin can create a superadmin account." });
+    }
     const result = store.createUserByAdmin(parsed.data);
     if ("error" in result) return res.status(409).json(result);
     store.addActivity(admin.name, `added ${parsed.data.role} account`, parsed.data.email);
@@ -2576,13 +3461,23 @@ async function startServer() {
         role: z.enum(["superadmin", "admin", "editor", "reporter", "advertiser", "user"]).optional(),
         name: z.string().min(2).max(80).optional(),
         mobile: z.string().max(20).optional(),
+        isActive: z.boolean().optional(),
         freeChartLimit: z.number().min(0).max(999).optional(),
         freeChartsUsed: z.number().min(0).max(999).optional(),
+        password: z.string().min(6).max(120).optional(),
       })
       .safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Invalid user update." });
+    const target = store.users.find((u) => u.id === req.params.userId);
+    if (!target) return res.status(404).json({ error: "User not found." });
+    if (parsed.data.role === "superadmin" && admin.role !== "superadmin") {
+      return res.status(403).json({ error: "Only a superadmin can assign the superadmin role." });
+    }
+    if (parsed.data.password && target.role === "superadmin" && admin.role !== "superadmin") {
+      return res.status(403).json({ error: "Only a superadmin can change a superadmin password." });
+    }
     const updated = store.updateUserByAdmin(req.params.userId, parsed.data);
-    if (!updated) return res.status(404).json({ error: "User not found." });
+    if (!updated) return res.status(404).json({ error: "User not found or invalid password." });
     store.addActivity(admin.name, "updated user role/quota", updated.email);
     store.addAuditLog({
       actorId: admin.id,
@@ -2617,10 +3512,587 @@ async function startServer() {
   });
 
   // ============================================================================
+  // SUBSCRIPTION PLANS CRUD
+  // ============================================================================
+
+  const entitlementSchema = z.array(
+    z.enum([
+      "ad_free",
+      "all_charts",
+      "intelligence_reports",
+      "priority_alerts",
+      "printable_pdf",
+      "kids_lab",
+      "breaking_alerts",
+    ])
+  );
+
+  app.get("/api/admin/subscriptions/plans", (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const plans = store.getSubscriptionPlans();
+    res.json({ plans });
+  });
+
+  app.post("/api/admin/subscriptions/plans", (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const parsed = z
+      .object({
+        planCode: z.enum(["free", "monthly_199", "yearly_1999"]),
+        name: z.string().min(1).max(100),
+        description: z.string().max(500),
+        priceInr: z.number().int().nonnegative(),
+        billingInterval: z.enum(["month", "year"]),
+        durationDays: z.number().int().positive(),
+        entitlements: entitlementSchema.optional(),
+        isActive: z.boolean().optional(),
+        sortOrder: z.number().int().nonnegative().optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Invalid plan data." });
+    const plan = store.createSubscriptionPlan({
+      planCode: parsed.data.planCode,
+      name: parsed.data.name,
+      description: parsed.data.description,
+      priceInr: parsed.data.priceInr,
+      billingInterval: parsed.data.billingInterval,
+      durationDays: parsed.data.durationDays,
+      entitlements: parsed.data.entitlements ?? [],
+      isActive: parsed.data.isActive ?? true,
+      sortOrder: parsed.data.sortOrder ?? 99,
+    });
+    store.addActivity(admin.name, `created subscription plan ${plan.name}`, admin.email);
+    store.addAuditLog({
+      actorId: admin.id,
+      actorName: admin.name,
+      actorRole: admin.role,
+      action: "subscription_plan.created",
+      resourceType: "subscription_plan",
+      resourceId: plan.id,
+      summary: `Created plan ${plan.name} (${plan.planCode})`,
+    });
+    res.status(201).json({ plan });
+  });
+
+  app.patch("/api/admin/subscriptions/plans/:id", (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const parsed = z
+      .object({
+        name: z.string().min(1).max(100).optional(),
+        description: z.string().max(500).optional(),
+        priceInr: z.number().int().nonnegative().optional(),
+        durationDays: z.number().int().positive().optional(),
+        entitlements: entitlementSchema.optional(),
+        isActive: z.boolean().optional(),
+        sortOrder: z.number().int().nonnegative().optional(),
+        billingInterval: z.enum(["month", "year"]).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Invalid update data." });
+    const plan = store.updateSubscriptionPlan(req.params.id, parsed.data);
+    if (!plan) return res.status(404).json({ error: "Plan not found." });
+    store.addActivity(admin.name, `updated subscription plan ${plan.name}`, admin.email);
+    store.addAuditLog({
+      actorId: admin.id,
+      actorName: admin.name,
+      actorRole: admin.role,
+      action: "subscription_plan.updated",
+      resourceType: "subscription_plan",
+      resourceId: plan.id,
+      summary: `Updated plan ${plan.name} (${plan.planCode})`,
+    });
+    res.json({ plan });
+  });
+
+  app.delete("/api/admin/subscriptions/plans/:id", (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const plan = store.getSubscriptionPlanById(req.params.id);
+    if (!plan) return res.status(404).json({ error: "Plan not found." });
+    if (!store.deleteSubscriptionPlan(req.params.id)) {
+      return res.status(400).json({ error: "Cannot delete plan: it is the free plan or has active subscribers." });
+    }
+    store.addActivity(admin.name, `deleted subscription plan ${plan.name}`, admin.email);
+    store.addAuditLog({
+      actorId: admin.id,
+      actorName: admin.name,
+      actorRole: admin.role,
+      action: "subscription_plan.deleted",
+      resourceType: "subscription_plan",
+      resourceId: plan.id,
+      summary: `Deleted plan ${plan.name} (${plan.planCode})`,
+    });
+    res.json({ success: true });
+  });
+
+  // ============================================================================
+  // SUBSCRIPTION MANAGEMENT
+  // ============================================================================
+
+  app.post("/api/admin/subscriptions/:id/cancel", (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const parsed = z.object({ reason: z.string().optional() }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Invalid request body." });
+    const sub = store.subscriptions.find((s) => s.id === req.params.id);
+    if (!sub) return res.status(404).json({ error: "Subscription not found." });
+    const ok = store.cancelSubscription(req.params.id, parsed.data.reason);
+    if (!ok) return res.status(400).json({ error: "Subscription cannot be cancelled (not active)." });
+    store.addActivity(admin.name, `cancelled subscription ${req.params.id}`, admin.email);
+    store.addAuditLog({
+      actorId: admin.id,
+      actorName: admin.name,
+      actorRole: admin.role,
+      action: "subscription.cancelled",
+      resourceType: "subscription",
+      resourceId: req.params.id,
+      summary: `Cancelled subscription ${req.params.id}${parsed.data.reason ? `: ${parsed.data.reason}` : ""}`,
+    });
+    res.json({ success: true });
+  });
+
+  app.post("/api/admin/subscriptions/:id/reactivate", (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const sub = store.subscriptions.find((s) => s.id === req.params.id);
+    if (!sub) return res.status(404).json({ error: "Subscription not found." });
+    const ok = store.reactivateSubscription(req.params.id);
+    if (!ok) return res.status(400).json({ error: "Subscription cannot be reactivated (not cancelled or past expiry)." });
+    store.addActivity(admin.name, `reactivated subscription ${req.params.id}`, admin.email);
+    store.addAuditLog({
+      actorId: admin.id,
+      actorName: admin.name,
+      actorRole: admin.role,
+      action: "subscription.reactivated",
+      resourceType: "subscription",
+      resourceId: req.params.id,
+      summary: `Reactivated subscription ${req.params.id}`,
+    });
+    res.json({ success: true });
+  });
+
+  app.post("/api/admin/subscriptions/expire", (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const result = store.checkAndExpireSubscriptions();
+    store.addActivity(admin.name, "ran subscription expiry check", admin.email);
+    store.addAuditLog({
+      actorId: admin.id,
+      actorName: admin.name,
+      actorRole: admin.role,
+      action: "subscription.expired_check",
+      resourceType: "system",
+      resourceId: "subscriptions",
+      summary: `Expiry check: ${result.expired} expired, ${result.cancelled} cancelled, ${result.past_due} past_due, ${result.grace_period} grace_period`,
+    });
+    res.json(result);
+  });
+
+  // ============================================================================
+  // AUTOMATION
+  // ============================================================================
+
+  app.get("/api/admin/automation", (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    res.json({ settings: store.automationSettings });
+  });
+
+  app.patch("/api/admin/automation", (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const parsed = z.object({ enabled: z.boolean() }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Invalid request body." });
+    store.automationSettings.enabled = parsed.data.enabled;
+    store.automationSettings.updatedAt = new Date().toISOString();
+    store.scheduleSupabaseSync();
+    store.addActivity(admin.name, `ingestion engine ${parsed.data.enabled ? "enabled" : "paused"}`, admin.email);
+    store.addAuditLog({
+      actorId: admin.id,
+      actorName: admin.name,
+      actorRole: admin.role,
+      action: "automation.updated",
+      resourceType: "automation",
+      resourceId: "settings",
+      summary: `Automation ${parsed.data.enabled ? "enabled" : "paused"}`,
+    });
+    res.json({ settings: store.automationSettings });
+  });
+
+  app.post("/api/admin/automation/run-now", async (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    if (store.automationSettings.isRunning) {
+      return res.status(409).json({ error: "Automation run already in progress." });
+    }
+    store.automationSettings.isRunning = true;
+    store.automationSettings.updatedAt = new Date().toISOString();
+    let runError: unknown = null;
+    try {
+      const result = await syncRssSources(store.newsSources, store.ingestedFeeds);
+      if (result.added.length > 0) {
+        store.ingestedFeeds = [...result.added, ...store.ingestedFeeds].slice(0, 120);
+      }
+      const genResult = await runRssDraftGeneration(
+        store.ingestedFeeds,
+        store.articles.filter((a) => !a.isDeleted).map((a) => ({ title: a.title, slug: a.slug, sourceUrl: a.sourceUrl })),
+        {
+          generate: hasGeminiApiKey() ? (item) => generateArticleDraftFromWire(item) : undefined,
+          skipReason: "GEMINI_API_KEY not configured",
+          createArticle: (item, draft) => {
+            const article = buildWireDraftArticle(item, draft, {
+              categories: store.categories,
+              existingSlugs: new Set(store.articles.map((a) => a.slug)),
+            });
+            article.content = sanitizeHtml(article.content);
+            store.articles.unshift(article);
+            return { id: article.id };
+          },
+        }
+      );
+      const finishedAt = new Date().toISOString();
+      store.automationSettings.lastRunAt = finishedAt;
+      store.automationSettings.lastRunResult = {
+        addedCount: result.added.length,
+        checkedCount: result.checkedCount,
+        failedSources: result.failedSources,
+        draftsGenerated: genResult.draftsGenerated,
+        geminiFailures: genResult.geminiFailures,
+        duplicatesSkipped: genResult.duplicatesSkipped,
+        rightsSkipped: genResult.rightsSkipped,
+        finishedAt,
+        trigger: "manual",
+        ...(genResult.generationSkippedReason ? { generationSkippedReason: genResult.generationSkippedReason } : {}),
+      };
+      store.scheduleSupabaseSync();
+      store.addActivity(admin.name, "manual ingestion run completed", admin.email);
+      if (genResult.draftsGenerated > 0) {
+        store.addActivity(admin.name, `RSS automation generated ${genResult.draftsGenerated} draft(s) for editor review`, "Agency Hub");
+      }
+    } catch (err) {
+      runError = err;
+      store.automationSettings.lastRunResult = {
+        addedCount: 0,
+        checkedCount: 0,
+        failedSources: [{ name: "automation", reason: err instanceof Error ? err.message : "Unknown error" }],
+        finishedAt: new Date().toISOString(),
+        trigger: "manual",
+      };
+      store.scheduleSupabaseSync();
+    } finally {
+      store.automationSettings.isRunning = false;
+      store.automationSettings.updatedAt = new Date().toISOString();
+    }
+    if (runError) {
+      return res.status(500).json({ error: "Automation run failed.", settings: store.automationSettings });
+    }
+    res.json({ settings: store.automationSettings, result: store.automationSettings.lastRunResult });
+  });
+
+  // ============================================================================
+  // AI GENERATE
+  // ============================================================================
+
+  app.post("/api/admin/ai/generate", async (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    if (!hasGeminiApiKey()) {
+      return res.status(503).json({ error: "AI generation is not configured. GEMINI_API_KEY is missing." });
+    }
+    const parsed = z
+      .object({
+        taskType: z.string().min(1),
+        params: z.record(z.string(), z.any()).optional(),
+        language: z.string().optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Invalid AI generation request." });
+    try {
+      const model = resolveGeminiModel();
+      const ai = getGeminiClient();
+      const response = await ai.models.generateContent({
+        model,
+        contents: `Task: ${parsed.data.taskType}\nParams: ${JSON.stringify(parsed.data.params ?? {})}\nLanguage: ${parsed.data.language ?? "en"}`,
+        config: {
+          systemInstruction:
+            "You are an AI assistant for Nation Path India newsroom. Respond with helpful editorial assistance in valid JSON where applicable.",
+          responseMimeType: "application/json",
+        },
+      });
+      const text = response.text ?? "";
+      res.json({ result: { text, model } });
+    } catch (err) {
+      res.status(500).json({ error: "AI generation failed." });
+    }
+  });
+  app.post("/api/auth/change-password", (req, res) => {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const parsed = z
+      .object({
+        currentPassword: z.string().min(1),
+        newPassword: z.string().min(1),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Current password and new password are required." });
+    }
+    const result = store.changePassword(user.id, parsed.data.currentPassword, parsed.data.newPassword);
+    if (!result.ok) return res.status(400).json({ error: result.error });
+    store.addAuditLog({
+      actorId: user.id,
+      actorName: user.name,
+      actorRole: user.role,
+      action: "auth.password_changed",
+      resourceType: "auth",
+      resourceId: user.id,
+      summary: `Password changed by ${user.email}`,
+    });
+    return res.json({ success: true, message: "Password changed successfully." });
+  });
+
+  // --- ADMIN: RESET USER PASSWORD ---
+  app.patch("/api/admin/users/:userId/password", (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const parsed = z.object({ newPassword: z.string().min(1) }).safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "New password is required." });
+    }
+    const target = store.users.find((u) => u.id === req.params.userId);
+    if (!target) return res.status(404).json({ error: "User not found." });
+    if (target.role === "superadmin" && admin.role !== "superadmin") {
+      return res.status(403).json({ error: "Only a superadmin can reset a superadmin password." });
+    }
+    const result = store.resetPasswordByAdmin(req.params.userId, parsed.data.newPassword);
+    if (!result.ok) return res.status(400).json({ error: result.error });
+    store.addAuditLog({
+      actorId: admin.id,
+      actorName: admin.name,
+      actorRole: admin.role,
+      action: "user.password_reset_by_admin",
+      resourceType: "user",
+      resourceId: req.params.userId,
+      summary: `Admin reset password for user ${req.params.userId}`,
+    });
+    return res.json({ success: true, message: "Password reset successfully. User must change it on next login." });
+  });
+
+  // --- ADMIN: ACTIVATE/DEACTIVATE USER ---
+  app.patch("/api/admin/users/:userId/status", (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    const parsed = z.object({ isActive: z.boolean() }).safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "isActive is required." });
+    }
+    const target = store.users.find((u) => u.id === req.params.userId);
+    if (!target) return res.status(404).json({ error: "User not found." });
+    if (target.role === "superadmin" && admin.role !== "superadmin") {
+      return res.status(403).json({ error: "Only a superadmin can deactivate a superadmin." });
+    }
+    if (target.id === admin.id && !parsed.data.isActive) {
+      return res.status(400).json({ error: "You cannot disable your own account." });
+    }
+    const updated = store.setUserActive(req.params.userId, parsed.data.isActive);
+    if (!updated) return res.status(404).json({ error: "User not found." });
+    store.addAuditLog({
+      actorId: admin.id,
+      actorName: admin.name,
+      actorRole: admin.role,
+      action: parsed.data.isActive ? "user.activated" : "user.deactivated",
+      resourceType: "user",
+      resourceId: req.params.userId,
+      summary: `Admin ${parsed.data.isActive ? "activated" : "deactivated"} user ${updated.email}`,
+    });
+    return res.json({ user: updated });
+  });
+
+  // --- SUPERADMIN: PERMANENTLY DELETE USER ---
+  app.delete("/api/admin/users/:userId", async (req, res) => {
+    const admin = requireSuperadmin(req, res);
+    if (!admin) return;
+    const parsed = z.object({ confirmEmail: z.string().min(1) }).safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Type the target user's email exactly to confirm deletion." });
+    }
+    const db = createStoreUserDeletionDb(store as any, store.getSupabaseClient());
+    const result = await executeUserDeletion(db, {
+      actorId: admin.id,
+      actorName: admin.name,
+      actorRole: admin.role,
+      targetId: req.params.userId,
+      confirmEmail: parsed.data.confirmEmail,
+      makeLockId: () => `udel-${crypto.randomUUID()}`,
+    });
+    if (!result.ok) return res.status(result.status).json({ error: result.error });
+    // The snapshot purge was already flushed inside the deletion flow;
+    // persist the closing audit entry (debounced sync as backstop).
+    store.scheduleSupabaseSync();
+    return res.json({
+      success: true,
+      deletedUser: result.target,
+      retention: result.retention,
+      anonymizedAuditCount: result.anonymizedAuditCount,
+    });
+  });
+
+  // --- ADMIN: GET USER PROFILE ---
+  app.get("/api/admin/users/:userId/profile", (req, res) => {
+    const staff = requireStaff(req, res);
+    if (!staff) return;
+    const target = store.users.find((u) => u.id === req.params.userId);
+    if (!target) return res.status(404).json({ error: "User not found." });
+    if (staff.role !== "superadmin" && staff.role !== "admin") {
+      if (target.id !== staff.id && target.role === "superadmin") {
+        return res.status(403).json({ error: "Insufficient permissions to view this profile." });
+      }
+    }
+    return res.json({ user: store.sanitizeUser(target) });
+  });
+
+  // ============================================================================
   // ELECTIONS: AUTOMATION, HISTORICAL RESULTS & LIVE COUNTING
   // ============================================================================
-  app.get("/api/elections", (_req, res) => {
-    res.json({ elections: store.elections, parties: store.parties });
+  app.get("/api/elections", async (req, res) => {
+    const summaryOnly = req.query.summary === "1";
+    const electionSlug = (req.query.election || "").trim();
+
+    let elections = store.elections;
+    let parties = store.parties;
+
+    // If summary=1, return only metadata (no results)
+    // If election=<slug>, return only that election with its results
+    if (summaryOnly) {
+      // Keep the public ElectionRecord shape: metadata only, with an empty
+      // results array so clients can render counts without a null/undefined
+      // dereference. Full results are fetched per election with ?election=.
+      elections = elections.map(({ results, ...rest }) => ({ ...rest, results: [] }));
+    }
+
+    if (electionSlug) {
+      const target = elections.find((e) => e.slug === electionSlug);
+      if (!target) {
+        return res.status(404).json({ error: "Election not found" });
+      }
+      if (!summaryOnly) {
+        // Return single election with full results
+        return res.json({ elections: [target], parties });
+      }
+      // summary=1 + election=<slug>: return single election metadata only
+      const { results, ...meta } = target;
+      return res.json({ elections: [meta], parties });
+    }
+
+    // Default: all elections (with results unless summary=1)
+    res.json({ elections, parties });
+  });
+
+  // Elections ingestion: apply parsed ECI data to an election record idempotently.
+  app.post("/api/elections/ingest", async (req, res) => {
+    const {
+      electionSlug,
+      source,
+      type,
+      data,
+      lockManual,
+      createdBy,
+    } = req.body || {};
+    if (!electionSlug || !source || !type || !data) {
+      return res.status(400).json({ error: "electionSlug, source, type, and data are required." });
+    }
+
+    const election = store.elections.find((e) => e.slug === electionSlug || e.id === electionSlug);
+    if (!election) {
+      return res.status(404).json({ error: `Election not found: ${electionSlug}` });
+    }
+
+    const totalRows =
+      (data.results?.length || 0) +
+      (data.candidates?.length || 0) +
+      (data.constituencies?.length || 0) +
+      (data.alliances?.length || 0) +
+      (data.schedules?.length || 0);
+    const batch = createIngestionBatch(electionSlug, source, type, totalRows, createdBy);
+
+    try {
+      const result = applyIngestionToElection(election, {
+        results: data.results,
+        candidates: data.candidates,
+        constituencies: data.constituencies,
+        alliances: data.alliances,
+        schedules: data.schedules,
+      }, store.parties || SEED_PARTIES, { lockManual });
+
+      batch.status = result.updated ? "completed" : "partial";
+      batch.successfulRows =
+        result.stats.results + result.stats.candidates + result.stats.constituencies + result.stats.alliances + result.stats.schedules;
+      batch.failedRows = totalRows - batch.successfulRows;
+      batch.completedAt = new Date().toISOString();
+
+      store.scheduleSupabaseSync();
+
+      return res.json({ batch, election, stats: result.stats });
+    } catch (err) {
+      batch.status = "failed";
+      batch.completedAt = new Date().toISOString();
+      batch.errors = [{ row: 0, message: err instanceof Error ? err.message : "Ingestion failed" }];
+      return res.status(500).json({ batch, error: "Ingestion failed" });
+    }
+  });
+
+  // Parties catalog: all election parties with alliance and color.
+  app.get("/api/parties", async (_req, res) => {
+    const sb = store.getSupabaseClient();
+    let parties = store.parties || SEED_PARTIES;
+    if (sb) {
+      try {
+        const dbParties = await loadElectionPartiesFromSupabase(sb);
+        if (dbParties && dbParties.length > 0) parties = dbParties;
+      } catch {
+        // fall back to store/seed parties
+      }
+    }
+    res.json({ parties });
+  });
+
+  // Posters gallery: all poster designs with optional election filter.
+  app.get("/api/posters", async (_req, res) => {
+    const electionId = _req.query.electionId as string | undefined;
+    const posters = (store.posters || SEED_POSTERS).filter((p) =>
+      electionId ? p.electionId === electionId : true
+    );
+    res.json({ posters });
+  });
+
+  // Elections watchlist: only the pinned constituency rows, across cycles.
+  app.get("/api/elections/pinned", async (req, res) => {
+    const codes = Array.from(
+      new Set(
+        (req.query.codes || "")
+          .split(",")
+          .map((c: string) => c.trim())
+          .filter((c: string) => /^[A-Za-z0-9-]{1,32}$/.test(c))
+      )
+    ).slice(0, 50);
+    if (codes.length === 0) return res.json({ results: [] });
+
+    let rows: Array<any> | null = null;
+    const supabase = store.getSupabaseClient();
+    if (supabase) {
+      rows = await loadPinnedElectionResultsFromSupabase(supabase, codes).catch(() => null);
+    }
+    if (rows === null) {
+      // Snapshot fallback: flatMap all snapshot elections filtered by pinned codes
+      rows = store.elections.flatMap((e) =>
+        (e.results || [])
+          .filter((r) => codes.includes(r.constituencyCode))
+          .map((r) => ({ ...r, electionSlug: e.slug }))
+      );
+    }
+    return res.json({ results: rows });
   });
 
   app.get("/api/elections/:slug/candidates", async (req, res) => {
@@ -2673,6 +4145,23 @@ async function startServer() {
     return res.json({ electionSlug: slug, constituencyCode, candidates: fallback });
   });
 
+  // Extended candidate data (photos, education, assets, criminal cases, etc.)
+  // sourced from ECI affidavits and public records.
+  app.get("/api/elections/candidate/extended", (req, res) => {
+    const candidateName = String(req.query.candidateName || "").trim();
+    const partyCode = String(req.query.partyCode || "").trim();
+    const constituencyCode = String(req.query.constituencyCode || "").trim();
+    if (!candidateName || !partyCode || !constituencyCode) {
+      return res.status(400).json({ error: "Provide candidateName, partyCode, and constituencyCode." });
+    }
+    const key = `${candidateName}|${partyCode}|${constituencyCode}`;
+    const extended = CANDIDATE_EXTENDED_DATA[key];
+    if (!extended) {
+      return res.json({ extended: null });
+    }
+    return res.json({ extended });
+  });
+
   app.post("/api/admin/elections", (req, res) => {
     const staff = requireStaff(req, res);
     if (!staff) return;
@@ -2684,7 +4173,7 @@ async function startServer() {
         year: z.number().min(1951).max(2040),
         totalSeats: z.number().min(1).max(600),
         majorityMark: z.number().min(1).max(400),
-        status: z.enum(["live", "completed", "upcoming"]).default("live"),
+        status: z.enum(["live", "completed", "upcoming", "announced", "nomination", "campaign", "polling", "counting", "postponed", "rescheduled", "cancelled"]).default("live"),
         automationEnabled: z.boolean().default(true),
       })
       .safeParse(req.body);
@@ -2701,9 +4190,18 @@ async function startServer() {
         { partyCode: "INC", partyName: "Indian National Congress", alliance: "INDIA" as const, colorHex: "#19AAED", won: 0, leading: 0, voteSharePct: 0 },
       ],
       results: [],
+      candidates: [],
+      constituencies: [],
+      alliances: [],
+      schedules: [],
     };
     store.elections.unshift(created);
     store.addActivity(staff.name, "created election cycle", created.name);
+    void syncElectionResultsToSupabase(store.getSupabaseClient(), created);
+    void syncElectionCandidatesToSupabase(store.getSupabaseClient(), created);
+    void syncElectionConstituenciesToSupabase(store.getSupabaseClient(), created);
+    void syncElectionAlliancesToSupabase(store.getSupabaseClient(), created);
+    void syncElectionSchedulesToSupabase(store.getSupabaseClient(), created);
     store.scheduleSupabaseSync();
     res.status(201).json({ election: created });
   });
@@ -2715,7 +4213,7 @@ async function startServer() {
     if (!election) return res.status(404).json({ error: "Election not found." });
     const parsed = z
       .object({
-        status: z.enum(["live", "completed", "upcoming"]).optional(),
+        status: z.enum(["live", "completed", "upcoming", "announced", "nomination", "campaign", "polling", "counting", "postponed", "rescheduled", "cancelled"]).optional(),
         dataConfidence: z.enum(["official", "projected"]).optional(),
         automationEnabled: z.boolean().optional(),
         turnoutPct: z.number().min(0).max(100).optional(),
@@ -2744,8 +4242,68 @@ async function startServer() {
       resourceId: election.id,
       summary: `Updated election '${election.name}' (status=${election.status}, confidence=${election.dataConfidence || "official"})`,
     });
+    void syncElectionResultsToSupabase(store.getSupabaseClient(), election);
+    void syncElectionCandidatesToSupabase(store.getSupabaseClient(), election);
+    void syncElectionConstituenciesToSupabase(store.getSupabaseClient(), election);
+    void syncElectionAlliancesToSupabase(store.getSupabaseClient(), election);
+    void syncElectionSchedulesToSupabase(store.getSupabaseClient(), election);
     store.scheduleSupabaseSync();
     res.json({ election });
+  });
+
+  const withRelationIds = <T extends Record<string, unknown>>(
+    rows: T[] | undefined,
+    prefix: string,
+    keys: string[]
+  ): Array<T & { id: string }> =>
+    (rows || []).map((row, index) => {
+      if (row.id) return row as T & { id: string };
+      const stable = keys.map((k) => String(row[k] ?? "")).join("__");
+      return { ...row, id: `${prefix}-${index + 1}-${stable}` } as T & { id: string };
+    });
+
+  app.get("/api/admin/elections/:id/candidates", (req, res) => {
+    if (!requireStaff(req, res)) return;
+    const election = store.elections.find((e) => e.id === req.params.id);
+    if (!election) return res.status(404).json({ error: "Election not found." });
+    res.json({
+      candidates: withRelationIds(election.candidates, "cand", [
+        "constituencyCode",
+        "candidateName",
+        "partyCode",
+      ]),
+    });
+  });
+
+  app.get("/api/admin/elections/:id/constituencies", (req, res) => {
+    if (!requireStaff(req, res)) return;
+    const election = store.elections.find((e) => e.id === req.params.id);
+    if (!election) return res.status(404).json({ error: "Election not found." });
+    res.json({
+      constituencies: withRelationIds(election.constituencies, "const", ["constituencyCode"]),
+    });
+  });
+
+  app.get("/api/admin/elections/:id/alliances", (req, res) => {
+    if (!requireStaff(req, res)) return;
+    const election = store.elections.find((e) => e.id === req.params.id);
+    if (!election) return res.status(404).json({ error: "Election not found." });
+    res.json({
+      alliances: withRelationIds(election.alliances, "al", [
+        "partyCode",
+        "alliance",
+        "effectiveFrom",
+      ]),
+    });
+  });
+
+  app.get("/api/admin/elections/:id/schedules", (req, res) => {
+    if (!requireStaff(req, res)) return;
+    const election = store.elections.find((e) => e.id === req.params.id);
+    if (!election) return res.status(404).json({ error: "Election not found." });
+    res.json({
+      schedules: withRelationIds(election.schedules, "sch", ["phaseOrder", "phaseName"]),
+    });
   });
 
   app.post("/api/admin/elections/:id/simulate-tick", (req, res) => {
@@ -2771,6 +4329,11 @@ async function startServer() {
     if (!election) return res.status(404).json({ error: "Election not found." });
     const result = await syncElectionFromFeed(election, store.parties);
     store.addActivity(staff.name, `synced election (${result.mode})`, election.name);
+    void syncElectionResultsToSupabase(store.getSupabaseClient(), election);
+    void syncElectionCandidatesToSupabase(store.getSupabaseClient(), election);
+    void syncElectionConstituenciesToSupabase(store.getSupabaseClient(), election);
+    void syncElectionAlliancesToSupabase(store.getSupabaseClient(), election);
+    void syncElectionSchedulesToSupabase(store.getSupabaseClient(), election);
     store.scheduleSupabaseSync();
     return res.json({ election, ...result });
   });
@@ -2812,8 +4375,19 @@ async function startServer() {
     recalculateElectionTallies(election, store.parties);
     election.lastSyncedAt = new Date().toISOString();
     void syncElectionResultsToSupabase(store.getSupabaseClient(), election);
+    void syncElectionCandidatesToSupabase(store.getSupabaseClient(), election);
+    void syncElectionConstituenciesToSupabase(store.getSupabaseClient(), election);
+    void syncElectionAlliancesToSupabase(store.getSupabaseClient(), election);
+    void syncElectionSchedulesToSupabase(store.getSupabaseClient(), election);
     store.scheduleSupabaseSync();
     res.json({ election, importedCount: parsed.data.rows.length });
+  });
+
+  app.get("/api/admin/elections/:id/export", (req, res) => {
+    if (!requireStaff(req, res)) return;
+    const election = store.elections.find((e) => e.id === req.params.id);
+    if (!election) return res.status(404).json({ error: "Election not found." });
+    res.json({ election, exportedAt: new Date().toISOString() });
   });
 
   // ============================================================================
@@ -2974,14 +4548,27 @@ async function startServer() {
   app.post("/api/admin/stories/from-article", async (req, res) => {
     if (!requireStaff(req, res)) return;
     const parsed = z
-      .object({ articleId: z.string(), storyMode: z.enum(["ephemeral_24h", "evergreen"]).default("evergreen") })
+      .object({
+        articleId: z.string(),
+        storyMode: z.enum(["ephemeral_24h", "evergreen"]).default("evergreen"),
+        aiEnhancement: z.boolean().optional().default(false),
+      })
       .safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Valid articleId required." });
     const article = store.articles.find((a) => a.id === parsed.data.articleId);
     if (!article) return res.status(404).json({ error: "Article not found." });
 
     try {
-      const generatedSlides = await generateStorySlidesFromArticle(article);
+      // Native deterministic story creation — Gemini is never required.
+      let slides = generateStorySlidesFromArticleNative(article);
+      // Optional AI enhancement: only if explicitly requested and Gemini is configured.
+      if (parsed.data.aiEnhancement && hasGeminiApiKey()) {
+        try {
+          slides = await generateStorySlidesFromArticle(article);
+        } catch {
+          // Fall back to native slides on AI failure.
+        }
+      }
       const story: NewsStory = {
         id: `story-${crypto.randomUUID().slice(0, 8)}`,
         title: article.title.slice(0, 72),
@@ -2990,7 +4577,7 @@ async function startServer() {
         linkedArticleSlug: article.slug,
         storyMode: parsed.data.storyMode,
         coverImage: article.primaryImage,
-        status: "published",
+        status: "draft",
         views: 0,
         shares: 0,
         expiresAt:
@@ -2998,12 +4585,12 @@ async function startServer() {
             ? new Date(Date.now() + 24 * 3600 * 1000).toISOString()
             : undefined,
         publishedAt: new Date().toISOString(),
-        slides: generatedSlides.map((s) => ({ ...s, id: `sl-${crypto.randomUUID().slice(0, 6)}` })),
+        slides: slides.map((s) => ({ ...s, id: `sl-${crypto.randomUUID().slice(0, 6)}` })),
       };
       store.stories.unshift(story);
       return res.status(201).json({ story });
     } catch (err) {
-      return res.status(502).json({ error: err instanceof Error ? err.message : "Story generation failed." });
+      return res.status(500).json({ error: err instanceof Error ? err.message : "Story creation failed." });
     }
   });
 
@@ -3057,34 +4644,110 @@ async function startServer() {
         dataUrl: z.string().min(30),
         title: z.string().max(120).optional(),
         altText: z.string().max(240).optional(),
+        caption: z.string().max(300).optional(),
+        description: z.string().max(500).optional(),
         credit: z.string().max(120).optional(),
+        width: z.number().int().min(1).max(30000).optional(),
+        height: z.number().int().min(1).max(30000).optional(),
+        derivativeDataUrl: z.string().max(12_000_000).optional(),
+        derivativeOf: z.string().max(40).optional(),
         folder: z.enum(["news", "astro", "ads", "posters", "stories", "general"]).default("general"),
       })
       .safeParse(req.body);
-    if (!parsed.success) return res.status(400).json({ error: "Image dataUrl payload required." });
+    if (!parsed.success) {
+      const detail = parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ");
+      return res.status(400).json({ error: `Invalid media upload payload — ${detail}` });
+    }
     try {
+      const mimeMatch = parsed.data.dataUrl.match(/^data:(image\/[a-z0-9+.-]+);/i);
+      const mime = mimeMatch ? mimeMatch[1].toLowerCase() : "image/png";
+      const ext = mime === "image/jpeg" ? "jpg" : mime.replace("image/", "");
+      const safeFolder = parsed.data.folder.replace(/[^a-z0-9_-]/gi, "") || "media";
+
+      // Compute content hash and claim the upload before writing to storage.
+      const buffer = Buffer.from(parsed.data.dataUrl.split(",")[1], "base64");
+      const contentHash = await computeMediaContentHashFromDataUrl(parsed.data.dataUrl);
+      const claim = await claimMediaUpload({
+        assets: store.mediaAssets,
+        data: buffer,
+        keyOf: (hash) => `${safeFolder}/${hash}.${ext}`,
+        objectExists: isR2Configured()
+          ? async (key: string) => {
+              const result = await getObjectFromR2(key);
+              return Boolean(result.ok && result.body);
+            }
+          : undefined,
+      });
+
+      // return-existing: a row with this content hash already exists — no put, no new row.
+      if (claim.action === "return-existing" && claim.existing) {
+        store.addActivity(staff.name, `media duplicate (hash match)`, claim.existing.title);
+        return res.status(200).json({
+          success: true,
+          duplicate: true,
+          url: claim.existing.url,
+          storage: claim.existing.storage,
+          asset: claim.existing,
+        });
+      }
+
+      // reuse-object: R2 object exists but row was lost — insert row only, no put.
+      // upload: neither row nor object exists — proceed to put.
       const uploaded = await storeUploadedMedia(
         parsed.data.dataUrl,
         store.getSupabaseClient(),
-        parsed.data.folder
+        parsed.data.folder,
+        parsed.data.derivativeDataUrl
       );
-      const mimeMatch = parsed.data.dataUrl.match(/^data:(image\/[a-z0-9+.-]+);/i);
+
       const asset: MediaAsset = store.addMediaAsset({
         title: parsed.data.title?.trim() || `Newsroom Upload ${new Date().toLocaleDateString()}`,
         url: uploaded.url,
         altText: parsed.data.altText?.trim() || parsed.data.title?.trim() || "Editorial visual asset",
+        caption: parsed.data.caption?.trim() || undefined,
+        description: parsed.data.description?.trim() || undefined,
+        width: parsed.data.width,
+        height: parsed.data.height,
         credit: parsed.data.credit?.trim() || staff.name,
         folder: parsed.data.folder,
         storage: uploaded.storage,
-        mimeType: mimeMatch ? mimeMatch[1] : "image/png",
-        sizeBytes: Math.round((parsed.data.dataUrl.length * 3) / 4),
+        mimeType: uploaded.derivativeUrl ? "image/webp" : mimeMatch ? mimeMatch[1] : "image/png",
+        sizeBytes: uploaded.derivativeUrl && parsed.data.derivativeDataUrl ? Math.round((parsed.data.derivativeDataUrl.length * 3) / 4) : Math.round((parsed.data.dataUrl.length * 3) / 4),
+        originalUrl: uploaded.masterUrl,
+        derivativeUrl: uploaded.derivativeUrl,
+        derivativeOf: parsed.data.derivativeOf,
         uploadedBy: staff.name,
+        ...(claim.contentHash ? { contentHash: claim.contentHash, checksumAlgo: "sha256" } : {}),
+        ...(claim.action === "reuse-object" || claim.key ? { r2Key: claim.key } : {}),
       });
       store.addActivity(staff.name, `uploaded media (${uploaded.storage})`, asset.title);
-      return res.status(201).json({ success: true, ...uploaded, asset });
+      return res.status(201).json({ success: true, ...uploaded, asset, duplicate: false, contentHash: claim.contentHash });
     } catch (err) {
       return res.status(400).json({ error: err instanceof Error ? err.message : "Media upload failed." });
     }
+  });
+
+  // Media proxy: serve R2 objects same-origin so browser previews resolve
+  // without a standalone media host. Path after /api/media/serve/ is the R2 key.
+  app.get("/api/media/serve/*", async (req, res) => {
+    const prefix = "/api/media/serve/";
+    const rawPath = (req.path || "").split("?")[0];
+    const key = rawPath.startsWith(prefix) ? decodeURIComponent(rawPath.slice(prefix.length)) : "";
+    const cleanKey = key.replace(/^\/+/, "");
+    if (!cleanKey) return res.status(400).json({ error: "Missing media key." });
+    const publicBase = (process.env.R2_PUBLIC_URL?.trim() || "https://media.nationpathindia.com").replace(/\/+$/, "");
+    const normalizedKey = cleanKey.startsWith(publicBase + "/")
+      ? cleanKey.slice(publicBase.length + 1)
+      : cleanKey;
+    const result = await getObjectFromR2(normalizedKey);
+    if (!result.ok || !result.body) {
+      const status = result.status && result.status !== 404 ? result.status : 404;
+      return res.status(status).json({ error: "Media object not found or unavailable." });
+    }
+    res.set("Content-Type", result.contentType || "application/octet-stream");
+    res.set("Cache-Control", "public, max-age=86400, immutable");
+    res.set("Access-Control-Allow-Origin", "*");
+    res.send(Buffer.from(result.body));
   });
 
   app.get("/api/admin/media/stock-search", async (req, res) => {
@@ -3156,6 +4819,8 @@ async function startServer() {
       .object({
         title: z.string().max(120).optional(),
         altText: z.string().max(240).optional(),
+        caption: z.string().max(300).optional(),
+        description: z.string().max(500).optional(),
         credit: z.string().max(120).optional(),
         folder: z.enum(["news", "astro", "ads", "posters", "stories", "general"]).optional(),
       })
@@ -3163,14 +4828,130 @@ async function startServer() {
     if (!parsed.success) return res.status(400).json({ error: "Invalid media metadata." });
     const asset = store.updateMediaAsset(req.params.id, parsed.data);
     if (!asset) return res.status(404).json({ error: "Media asset not found." });
+    store.scheduleSupabaseSync();
     return res.json({ asset });
   });
 
-  app.delete("/api/admin/media/:id", (req, res) => {
-    if (!requireStaff(req, res)) return;
+  // Replace asset content: uploads a fresh object, points the same asset id
+  // at it, and rewrites every article reference so nothing breaks.
+  app.post("/api/admin/media/:id/replace", async (req, res) => {
+    const staff = requireStaff(req, res);
+    if (!staff) return;
+    const asset = store.mediaAssets.find((m) => m.id === req.params.id);
+    if (!asset) return res.status(404).json({ error: "Media asset not found." });
+    const parsed = z
+      .object({
+        dataUrl: z.string().min(30),
+        width: z.number().int().min(1).max(30000).optional(),
+        height: z.number().int().min(1).max(30000).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Image dataUrl payload required." });
+    try {
+      const oldUrl = asset.url;
+      const uploaded = await storeUploadedMedia(parsed.data.dataUrl, store.getSupabaseClient(), asset.folder);
+      const mimeMatch = parsed.data.dataUrl.match(/^data:(image\/[a-z0-9+.-]+);/i);
+      const updated = store.updateMediaAsset(asset.id, {
+        url: uploaded.url,
+        storage: uploaded.storage,
+        mimeType: mimeMatch ? mimeMatch[1] : asset.mimeType,
+        sizeBytes: Math.round((parsed.data.dataUrl.length * 3) / 4),
+        width: parsed.data.width,
+        height: parsed.data.height,
+        originalUrl: uploaded.url,
+        derivativeUrl: "",
+      } as any);
+      const refs = replaceMediaReferences(store.articles, oldUrl, uploaded.url);
+      store.addActivity(staff.name, `replaced media asset (${uploaded.storage})`, asset.title);
+      store.addAuditLog({
+        actorId: staff.id,
+        actorName: staff.name,
+        actorRole: staff.role,
+        action: "media.replaced",
+        resourceType: "media",
+        resourceId: asset.id,
+        summary: `Replaced media '${asset.title}'; rewrote ${refs.referencesReplaced} reference(s) across ${refs.articlesUpdated} article(s).`,
+      });
+      store.scheduleSupabaseSync();
+      return res.json({ asset: updated, referencesReplaced: refs.referencesReplaced, articlesUpdated: refs.articlesUpdated });
+    } catch (err) {
+      return res.status(400).json({ error: err instanceof Error ? err.message : "Media replace failed." });
+    }
+  });
+
+  app.delete("/api/admin/media/:id", async (req, res) => {
+    const admin = requireAdmin(req, res);
+    if (!admin) return;
+    return withMediaDeleteLock(req.params.id, async () => {
+    const asset = store.mediaAssets.find((m) => m.id === req.params.id);
+    if (!asset) return res.status(404).json({ error: "Media asset not found.", code: "MEDIA_NOT_FOUND" });
+    const assetUrls = [...new Set([asset.url, asset.derivativeUrl, asset.originalUrl].filter((u): u is string => Boolean(u)))];
+    const cmsCollections = { articles: store.articles, stories: store.stories, ads: store.ads, adCreatives: store.adCreatives, posters: store.posters };
+    const countRefs = () => assetUrls.reduce((sum, u) => sum + countAllMediaReferences(cmsCollections, u), 0);
+    let references = countRefs();
+    if (references > 0) {
+      return res.status(409).json({
+        error: `This image is used in ${references} place(s) across published, draft or pending articles or other CMS content. Remove or replace it there first.`,
+        references,
+        code: "MEDIA_REFERENCED",
+      });
+    }
+    const isR2 = asset.storage === "r2";
+    const deletedR2Keys: string[] = [];
+    if (isR2) {
+      const publicBase = (process.env.R2_PUBLIC_URL?.trim() || "https://media.nationpathindia.com").replace(/\/+$/, "");
+      const keys: string[] = [];
+      for (const u of assetUrls) {
+        const key = deriveR2ObjectKey(u, publicBase);
+        if (!key) {
+          return res.status(400).json({ error: "This media record does not point at a managed R2 object, so its storage object was not touched. The Media Library record was kept.", code: "R2_KEY_INVALID" });
+        }
+        if (!keys.includes(key)) keys.push(key);
+      }
+      if (!isR2Configured()) {
+        return res.status(503).json({ error: "R2 storage is not configured on this server. The Media Library record was kept.", code: "R2_UNAVAILABLE" });
+      }
+      references = countRefs();
+      if (references > 0) {
+        return res.status(409).json({
+          error: `This image is used in ${references} place(s) across published, draft or pending articles or other CMS content. Remove or replace it there first.`,
+          references,
+          code: "MEDIA_REFERENCED",
+        });
+      }
+      for (const key of keys) {
+        const del = await deleteObjectFromR2(key);
+        if (!del.ok) {
+          store.addAuditLog({
+            actorId: admin.id, actorName: admin.name, actorRole: admin.role,
+            action: "media.delete_failed", resourceType: "media", resourceId: asset.id,
+            summary: `R2 deletion failed for media '${asset.title}' (${del.error || "unknown error"}). Record preserved.`,
+          });
+          return res.status(502).json({ error: "R2 object deletion failed. The Media Library record was kept; try again.", code: "R2_DELETE_FAILED", r2KeysDeleted: deletedR2Keys });
+        }
+        deletedR2Keys.push(key);
+      }
+    }
     const removed = store.deleteMediaAsset(req.params.id);
-    if (!removed) return res.status(404).json({ error: "Media asset not found." });
-    return res.json({ deleted: true });
+    if (!removed && store.mediaAssets.some((m) => m.id === asset.id)) {
+      store.addAuditLog({
+        actorId: admin.id, actorName: admin.name, actorRole: admin.role,
+        action: "media.delete_failed", resourceType: "media", resourceId: asset.id,
+        summary: `R2 objects deleted for media '${asset.title}' (${deletedR2Keys.join(", ") || "none"}) but the Media Library record could not be removed. Retry deletion to reconcile (R2 DELETE is idempotent).`,
+      });
+      return res.status(502).json({ error: "Storage objects were deleted but the Media Library record could not be removed. Retry the deletion to reconcile; the record was kept.", code: "R2_DELETED_RECORD_REMAINS", storage: asset.storage, r2ObjectDeleted: isR2, r2KeysDeleted: deletedR2Keys });
+    }
+    const alreadyRemoved = !removed;
+    store.addAuditLog({
+      actorId: admin.id, actorName: admin.name, actorRole: admin.role,
+      action: "media.deleted", resourceType: "media", resourceId: asset.id,
+      summary: isR2
+        ? `Deleted media '${asset.title}' and ${deletedR2Keys.length} R2 object(s) from nationpath-media (${deletedR2Keys.join(", ")}); 0 references${alreadyRemoved ? "; record already removed by a concurrent request" : ""}.`
+        : `Deleted non-R2 media record '${asset.title}' (${asset.storage}); 0 references.`,
+    });
+    store.scheduleSupabaseSync();
+    return res.json({ deleted: true, alreadyDeleted: alreadyRemoved, assetId: asset.id, storage: asset.storage, r2ObjectDeleted: isR2, r2KeysDeleted: deletedR2Keys });
+    });
   });
 
   // ============================================================================
@@ -3856,8 +5637,10 @@ async function startServer() {
         .replace(/'/g, "&apos;");
     const base = (store.seoSettings.canonicalBaseUrl || process.env.APP_URL || "https://nationpathindia.com").replace(/\/+$/, "");
     const pubName = store.seoSettings.googleNewsPublicationName || "NationPath";
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
     const items = store.articles
-      .filter((a) => isPublicArticleVisible(a) && !a.noIndex)
+      .filter((a) => isPublicArticleVisible(a) && !a.noIndex && new Date(a.publishedAt) >= new Date(twoDaysAgo))
+      .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt))
       .slice(0, 250)
       .map((a) => {
         const imgTag = a.primaryImage
@@ -3887,87 +5670,109 @@ async function startServer() {
       appType: "spa",
     });
 
-    // Serve a clean no-WebSocket /@vite/client shim when HMR is disabled
-    // so browsers behind HTTPS reverse proxies never attempt failing WebSocket handshakes.
-    app.get("/@vite/client", (_req, res) => {
-      res.type("application/javascript").send(`import "/node_modules/vite/dist/client/env.mjs";
+    // Dev-only web app manifest: VitePWA generates manifest.webmanifest for
+    // production builds, but in dev (Vite middleware + SPA fallback) the request
+    // previously returned index.html. Serve the same manifest JSON in dev so
+    // the browser never receives HTML where a manifest is expected.
+    app.get("/manifest.webmanifest", (_req, res) => {
+      res.type("application/manifest+json").json({
+        id: "/",
+        name: "NationPath",
+        short_name: "NationPath",
+        description:
+          "NationPath — Independent digital journalism, live election coverage, Vedic astro intelligence (D1-D60), Kids Lab, and visual stories.",
+        theme_color: "#163C80",
+        background_color: "#FAF7F1",
+        display: "standalone",
+        orientation: "portrait-primary",
+        start_url: "/",
+        scope: "/",
+        categories: ["news", "magazines", "education"],
+        icons: [
+          { src: "/pwa-192x192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+          { src: "/pwa-512x512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+          { src: "/pwa-maskable-512x512.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+        ],
+      });
+    });
 
-const sheetsMap = new Map();
-const linkSheetsMap = new Map();
-if (typeof document !== "undefined") {
-  document.querySelectorAll("style[data-vite-dev-id]").forEach((el) => {
-    sheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
-  });
-  document.querySelectorAll('link[rel="stylesheet"][data-vite-dev-id]').forEach((el) => {
-    linkSheetsMap.set(el.getAttribute("data-vite-dev-id"), el);
-  });
-}
-
-let lastInsertedStyle;
-export function updateStyle(id, content) {
-  if (linkSheetsMap.has(id)) return;
-  let style = sheetsMap.get(id);
-  if (!style) {
-    style = document.createElement("style");
-    style.setAttribute("type", "text/css");
-    style.setAttribute("data-vite-dev-id", id);
-    style.textContent = content;
-    if (!lastInsertedStyle) {
-      document.head.appendChild(style);
-      setTimeout(() => { lastInsertedStyle = undefined; }, 0);
-    } else {
-      lastInsertedStyle.insertAdjacentElement("afterend", style);
-    }
-    lastInsertedStyle = style;
-  } else if (style.textContent !== content) {
-    style.textContent = content;
-  }
-  sheetsMap.set(id, style);
-}
-
-export function removeStyle(id) {
-  if (linkSheetsMap.has(id)) {
-    document.querySelectorAll(\`link[rel="stylesheet"][data-vite-dev-id="\${CSS.escape(id)}"]\`).forEach((el) => el.remove());
-    linkSheetsMap.delete(id);
-  }
-  const style = sheetsMap.get(id);
-  if (style) {
-    document.head.removeChild(style);
-    sheetsMap.delete(id);
-  }
-}
-
-export function createHotContext() {
-  const noop = () => {};
-  return {
-    data: {},
-    accept: noop,
-    acceptExports: noop,
-    dispose: noop,
-    prune: noop,
-    decline: noop,
-    invalidate: noop,
-    on: noop,
-    off: noop,
-    send: noop,
-  };
-}
-
-export function injectQuery(url, queryToInject) {
-  if (url[0] !== "." && url[0] !== "/") return url;
-  const pathname = url.replace(/[?#].*$/, "");
-  const { search, hash } = new URL(url, "http://vite.dev");
-  return \`\${pathname}?\${queryToInject}\${search ? "&" + search.slice(1) : ""}\${hash || ""}\`;
-}
-
-export class ErrorOverlay extends HTMLElement {}
-`);
+    // Article page route: inject article-specific OG metadata for public articles (dev mode)
+    app.get("/news/:category/:slug", async (req, res, next) => {
+      try {
+        const { category: categorySlug, slug } = req.params;
+        const isPreview = req.query.preview === "1";
+        const article = store.articles.find(
+          (a) => a.slug === slug && a.category?.slug === categorySlug
+        );
+        if (!article) {
+          return res.status(404).send("Article not found");
+        }
+        if (isPublicArticleVisible(article)) {
+          const indexPath = path.join(process.cwd(), "index.html");
+          const html = await fs.promises.readFile(indexPath, "utf-8");
+          const meta = buildArticleShareMeta(article, store.seoSettings?.canonicalBaseUrl);
+          const injected = injectArticleShareMeta(html, meta);
+          res.set("Content-Type", "text/html; charset=utf-8");
+          return res.send(injected);
+        }
+        // Article exists but not publicly visible (draft, pending, scheduled, deleted)
+        // For preview, fall through to SPA (client-side handles auth)
+        // For public access, return 404
+        if (isPreview) {
+          next();
+        } else {
+          return res.status(404).send("Article not found");
+        }
+      } catch (err) {
+        console.error("Article route error:", err);
+        // On any error, fall through to Vite/SPA
+        next();
+      }
     });
 
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), "dist");
     app.use(express.static(distDir));
+    app.get("/api/*", (_req, res) => {
+      res.status(404).json({ error: "Not found" });
+    });
+
+    // Article page route: inject article-specific OG metadata for public articles
+    app.get("/news/:category/:slug", async (req, res, next) => {
+      try {
+        const { category: categorySlug, slug } = req.params;
+        const isPreview = req.query.preview === "1";
+        const article = store.articles.find(
+          (a) => a.slug === slug && a.category?.slug === categorySlug
+        );
+        if (!article) {
+          return res.status(404).send("Article not found");
+        }
+        if (isPublicArticleVisible(article)) {
+          const distDir = path.resolve(process.cwd(), "dist");
+          const indexPath = path.join(distDir, "index.html");
+          const html = await fs.promises.readFile(indexPath, "utf-8");
+          const meta = buildArticleShareMeta(article, store.seoSettings?.canonicalBaseUrl);
+          const injected = injectArticleShareMeta(html, meta);
+          res.set("Content-Type", "text/html; charset=utf-8");
+          return res.send(injected);
+        }
+        // Article exists but not publicly visible (draft, pending, scheduled, deleted)
+        // For preview, fall through to SPA (client-side handles auth)
+        // For public access, return 404
+        if (isPreview) {
+          next();
+        } else {
+          return res.status(404).send("Article not found");
+        }
+      } catch (err) {
+        console.error("Article route error:", err);
+        // On any error, fall through to SPA
+        next();
+      }
+    });
+
     app.get("*", (_req, res) => {
       res.sendFile(path.join(distDir, "index.html"));
     });
@@ -3986,9 +5791,48 @@ export class ErrorOverlay extends HTMLElement {}
     void ensureTodayRashifalFresh(false).catch(() => {});
   }, electionSyncIntervalMs);
 
-  app.listen(PORT, "0.0.0.0", () => {
-    console.log(`NationPath server running at http://localhost:${PORT}`);
-  });
+  // 72-hour retention purge: hourly server-side sweep (first run 5 min after
+  // boot), then every hour. Bounded + idempotent; see src/server/retention.ts.
+  // Disable with RETENTION_PURGE_DISABLED=1. Failures are logged, never fatal.
+  if (process.env.RETENTION_PURGE_DISABLED !== "1") {
+    const runScheduledRetention = () => {
+      try {
+        const result = runRetentionPurge(store, {});
+        if (result.deletedIds.length > 0) store.scheduleSupabaseSync();
+      } catch (err) {
+        console.error("Retention purge sweep failed:", err);
+      }
+    };
+    setTimeout(runScheduledRetention, 300_000).unref();
+    setInterval(runScheduledRetention, 3600_000).unref();
+  }
+
+  // LOCAL DEV ONLY: the in-memory LOCAL_MODE store seeds a password-less
+  // superadmin placeholder, so the documented walkthrough credentials only
+  // worked until the next restart (claim state evaporated with the process).
+  // Pre-claim that placeholder at boot so local login is reliable across
+  // restarts. Gated strictly on LOCAL_MODE (never runs in the Worker or any
+  // non-local Express deployment); credentials are env-overridable via
+  // LOCAL_ADMIN_EMAIL / LOCAL_ADMIN_PASSWORD / LOCAL_ADMIN_NAME.
+  if (process.env.LOCAL_MODE === "true" && !store.hasClaimedSuperadmin()) {
+    const localEmail = (process.env.LOCAL_ADMIN_EMAIL || "admin@localhost.local").trim().toLowerCase();
+    const localPassword = process.env.LOCAL_ADMIN_PASSWORD || "WalkthroughLocal123!";
+    const localName = (process.env.LOCAL_ADMIN_NAME || "Local Development Administrator").trim();
+    const seeded = store.claimAdmin(localEmail, localPassword, localName);
+    if ("error" in seeded) {
+      console.warn(`[LOCAL_MODE] Local admin seed skipped: ${seeded.error}`);
+    } else {
+      console.log(`[LOCAL_MODE] Local admin ready: ${localEmail} (password: LOCAL_ADMIN_PASSWORD env or documented walkthrough default)`);
+    }
+  }
+
+  if (process.env.SKIP_LISTEN !== "true") {
+    app.listen(PORT, "0.0.0.0", () => {
+      console.log(`NationPath server running at http://localhost:${PORT}`);
+    });
+  }
 }
 
-startServer();
+if (import.meta.main) {
+  startServer();
+}

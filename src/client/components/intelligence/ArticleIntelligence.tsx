@@ -66,29 +66,29 @@ export default function ArticleIntelligence({
   return (
     <section
       aria-label="NationPath Intelligence - The Story Behind The News"
-      className="rounded-2xl border border-[#E7DFD2] bg-white p-5 sm:p-7 space-y-7 shadow-[0_10px_30px_rgba(17,17,17,0.04)]"
+      className="rounded-3xl border border-[#E7DFD2] bg-white p-6 sm:p-8 space-y-8 shadow-[0_24px_48px_rgba(17,17,17,0.05)]"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#E7DFD2]">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-5 border-b border-[#E7DFD2]">
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#163C80] to-[#1E40AF] text-white flex items-center justify-center shrink-0">
-            <Cpu size={18} />
+          <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#163C80] to-[#1E40AF] text-white flex items-center justify-center shrink-0 shadow-sm">
+            <Cpu size={20} />
           </div>
           <div>
             <p className="text-[10px] font-extrabold uppercase tracking-[0.22em] text-[#EA661B]">
               NationPath Intelligence
             </p>
-            <h2 className="text-lg sm:text-xl font-bold text-[#111111] font-serif leading-tight">
+            <h2 className="text-lg sm:text-xl font-bold text-[#111111] font-serif leading-tight tracking-tight">
               The Story Behind The News
             </h2>
           </div>
         </div>
 
-        <span className="inline-flex items-center rounded-lg border border-[#E7DFD2] bg-[#FAF7F1] px-2.5 py-1 text-[11px] font-semibold text-[#163C80]">
+        <span className="inline-flex items-center rounded-lg border border-[#E7DFD2] bg-[#FAF7F1] px-3 py-1 text-[11px] font-semibold text-[#163C80]">
           Editorial Dossier
         </span>
       </div>
 
-      <div className="space-y-6">
+      <div className="space-y-8">
         <ArticleBackground background={background} />
         <ArticleTimeline timeline={timeline} />
         <ArticleExpertOpinion expertOpinion={expertOpinion} />

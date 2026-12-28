@@ -1,5 +1,5 @@
-import { BookOpen } from "lucide-react";
-import ArticleIntelligenceSection from "./ArticleIntelligenceSection";
+import { Landmark } from "lucide-react";
+import ExpandableSection from "./ExpandableSection";
 
 interface ArticleBackgroundProps {
   background?: string | null;
@@ -8,27 +8,40 @@ interface ArticleBackgroundProps {
 export default function ArticleBackground({ background }: ArticleBackgroundProps) {
   if (!background || !background.trim()) return null;
 
-  return (
-    <ArticleIntelligenceSection title="Background & Context" subtitle="Historical Framing" accentColor="bg-[#8B6A25]">
-      <div className="relative overflow-hidden rounded-2xl border border-[#E7DFD2] bg-[#FAF7F1] shadow-sm">
-        {/* 4-line gold rail */}
-        <div className="absolute left-0 top-0 bottom-0 flex w-3">
-          <span className="w-1 bg-[#8B6A25]" />
-          <span className="w-[3px] bg-[#B89038]" />
-          <span className="w-[3px] bg-[#D4B46A]" />
-          <span className="w-[2px] bg-[#E7DFD2]" />
-        </div>
+  const paragraphs = background.split(/\n+/).filter(Boolean);
 
-        <div className="pl-7 pr-5 sm:pl-9 sm:pr-7 py-5 space-y-2.5">
-          <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.16em] text-[#8B6A25]">
-            <BookOpen size={13} />
-            <span>How We Got Here</span>
+  return (
+    <ExpandableSection
+      header={
+        <div className="flex items-center gap-3">
+          <div className="relative flex items-center">
+            <div className="w-8 h-8 rounded-lg bg-[#8B6A25]/10 border border-[#8B6A25]/20 flex items-center justify-center shrink-0">
+              <Landmark size={16} className="text-[#8B6A25]" />
+            </div>
+            <span className="absolute left-0 top-0 bottom-0 w-[2px] bg-gradient-to-b from-[#8B6A25] to-transparent ml-[3px]" aria-hidden="true" />
           </div>
-          <p className="text-sm sm:text-[15.5px] text-[#292524] leading-relaxed whitespace-pre-line">
-            {background}
-          </p>
+          <div>
+            <p className="text-[10px] font-extrabold uppercase tracking-[0.18em] text-[#8B6A25]">
+              CONTEXT &amp; BACKGROUND
+            </p>
+            <h3 className="text-base sm:text-lg font-bold text-[#111111] font-serif mt-0.5 tracking-tight">
+              Background &amp; Context
+            </h3>
+          </div>
         </div>
+      }
+      defaultExpanded={false}
+      aria-label="Background and context"
+      className="border-b border-[#E7DFD2]"
+      headerClassName="py-2"
+    >
+      <div className="prose prose-slate max-w-none space-y-4 text-[#292524] leading-relaxed">
+        {paragraphs.map((para, idx) => (
+          <p key={idx} className="text-[15px] sm:text-[15.5px] leading-relaxed text-wrap-pretty">
+            {para}
+          </p>
+        ))}
       </div>
-    </ArticleIntelligenceSection>
+    </ExpandableSection>
   );
 }

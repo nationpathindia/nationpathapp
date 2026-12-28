@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import { DynamicAdSlot } from "./AdSlotRenderer";
+import { applySeoMetadata } from "../utils/seo";
 import type {
   AstroCalculationResult,
   HoroscopeForecast,
@@ -316,6 +317,55 @@ export function AstrologyPage({ initialTab }: { initialTab?: AstroHubTab }) {
     const curAdIdx = md?.subPeriods?.findIndex((ad) => ad.isCurrent) ?? -1;
     setSelectedAntardashaIdx(curAdIdx >= 0 ? curAdIdx : 0);
   }, [result]);
+
+  // --- SEO METADATA FOR ASTRO HUB TABS ---
+  useEffect(() => {
+    const baseUrl = "https://nationpathindia.com";
+    const tabMeta: Record<AstroHubTab, { title: string; description: string; canonicalPath: string }> = {
+      kundli: {
+        title: "NationPath Astro — Vedic Kundli D1–D60, Mahadasha & 15 Intelligence Reports",
+        description: "Generate your sidereal Janam Kundli with D1–D60 divisional charts, Vimshottari Mahadasha, and 15 Vedic intelligence reports. Free birth chart calculator by NationPath Jyotish.",
+        canonicalPath: "/astro/kundli",
+      },
+      panchang: {
+        title: "Daily Panchang & Shubh Muhurat — Vedic Calendar",
+        description: "Accurate Drik Panchang with Tithi, Nakshatra, Yoga, Karana, Abhijit Muhurat, Rahu Kaal, and Choghadiya. Daily Vedic calendar by NationPath Astro.",
+        canonicalPath: "/astro/panchang",
+      },
+      matching: {
+        title: "Kundali Matching (36-Point Ashtakoota) — Guna Milan",
+        description: "Marriage compatibility analysis across Varna, Vashya, Tara, Yoni, Graha Maitri, Gana, Bhakoot, Nadi and Mangal Dosha. Free 36-point Kundali matching by NationPath.",
+        canonicalPath: "/astro/matching",
+      },
+      horoscope: {
+        title: "Daily, Weekly & Monthly Rashifal — Vedic Horoscope",
+        description: "Sidereal transit forecasts across all 12 Rashis for Career, Love, Finance & Health. Daily Vedic horoscope by NationPath Astro.",
+        canonicalPath: "/astro/horoscope",
+      },
+    };
+    const meta = tabMeta[activeTab];
+    applySeoMetadata(
+      {
+        title: meta.title,
+        description: meta.description,
+        canonicalPath: meta.canonicalPath,
+        ogType: "website",
+        siteName: "NationPath Astro",
+        themeColor: "#D4AF37",
+        jsonLd: {
+          "@context": "https://schema.org",
+          "@type": "WebApplication",
+          name: `NationPath ${meta.title}`,
+          applicationCategory: "LifestyleApplication",
+          url: `${baseUrl}${meta.canonicalPath}`,
+          offers: { "@type": "Offer", price: "0", priceCurrency: "INR" },
+        },
+        lang: "en",
+      },
+      undefined,
+      Boolean(user?.isPro)
+    );
+  }, [activeTab, user?.isPro]);
 
   const loadSavedKundlis = useCallback(async () => {
     if (!token) {
@@ -736,7 +786,7 @@ export function AstrologyPage({ initialTab }: { initialTab?: AstroHubTab }) {
                 className="flex flex-col items-center gap-1.5 p-2 rounded-xl border border-[#D4AF37]/20 bg-[#FFF9E8]/60 hover:bg-[#D4AF37]/15 transition text-center"
               >
                 <img
-                  src={`/zodiac/${slug}.png`}
+                  src={`/zodiac/${slug}.webp`}
                   alt={slug}
                   className="w-10 h-10 rounded-lg object-cover border border-[#D4AF37]/30"
                 />
@@ -2208,6 +2258,32 @@ export function ZodiacIndexPage() {
     };
   }, []);
 
+  // --- SEO METADATA FOR ZODIAC INDEX PAGE ---
+  useEffect(() => {
+    const baseUrl = "https://nationpathindia.com";
+    applySeoMetadata(
+      {
+        title: "Zodiac Signs (12 Vedic Rashis) — NationPath Astro",
+        description: "Explore complete Vedic traits, Sanskrit Rashi names, ruling Grahas, Akshara syllables, lucky gemstones, and live Gochar Rashifal for all 12 signs.",
+        canonicalPath: "/astro/zodiac",
+        ogType: "website",
+        siteName: "NationPath Astro",
+        themeColor: "#D4AF37",
+        jsonLd: {
+          "@context": "https://schema.org",
+          "@type": "CollectionPage",
+          name: "12 Vedic Zodiac Signs",
+          url: `${baseUrl}/astro/zodiac`,
+          description: "Complete directory of all 12 Vedic zodiac signs (Rashis) with traits, ruling planets, and daily horoscopes.",
+          inLanguage: "en-IN",
+        },
+        lang: "en",
+      },
+      undefined,
+      false
+    );
+  }, []);
+
   return (
     <main className="min-h-screen bg-[#FFF9E8] px-4 py-10 text-[#3B2600]">
       <div className="mx-auto max-w-5xl space-y-8">
@@ -2262,7 +2338,7 @@ export function ZodiacIndexPage() {
               signName: s,
               sanskritName: "",
               rashiHindi: "",
-              image: `/zodiac/${s}.png`,
+              image: `/zodiac/${s}.webp`,
               dates: "",
               element: "",
               modality: "",
@@ -2288,7 +2364,7 @@ export function ZodiacIndexPage() {
                   className="rounded-2xl border border-[#D4AF37]/20 bg-white/70 p-4 text-left capitalize hover:bg-[#D4AF37]/10 transition flex items-start gap-4"
                 >
                   <img
-                    src={z.image || `/zodiac/${z.slug}.png`}
+                    src={z.image || `/zodiac/${z.slug}.webp`}
                     alt={z.signName}
                     className="w-16 h-16 rounded-xl object-cover border border-[#D4AF37]/30 shrink-0"
                   />
@@ -2359,6 +2435,51 @@ export function ZodiacSignDetailPage({ sign }: { sign: string }) {
       active = false;
     };
   }, [sign]);
+
+  // --- SEO METADATA FOR ZODIAC SIGN DETAIL PAGE ---
+  useEffect(() => {
+    const baseUrl = "https://nationpathindia.com";
+    if (!zodiac) {
+      applySeoMetadata(
+        {
+          title: "Zodiac Sign Not Found — NationPath Astro",
+          description: "The requested Vedic zodiac sign could not be found. Browse all 12 zodiac signs.",
+          canonicalPath: `/astro/zodiac/${encodeURIComponent(sign)}`,
+          noIndex: true,
+          ogType: "website",
+          siteName: "NationPath Astro",
+          themeColor: "#D4AF37",
+          lang: "en",
+        },
+        undefined,
+        false
+      );
+      return;
+    }
+    const personality = zodiac.personality || zodiac.description || "";
+    applySeoMetadata(
+      {
+        title: `${zodiac.signName} (${zodiac.sanskritName}) — Daily Rashifal & Vedic Traits`,
+        description: `${personality} Explore ${zodiac.signName} traits, ruling planet ${zodiac.rulingPlanet}, gemstone ${zodiac.gemstone}, lucky day ${zodiac.luckyDay}, and daily horoscope.`,
+        canonicalPath: `/astro/zodiac/${zodiac.slug}`,
+        ogType: "website",
+        ogImage: zodiac.image,
+        siteName: "NationPath Astro",
+        themeColor: "#D4AF37",
+        jsonLd: {
+          "@context": "https://schema.org",
+          "@type": "WebPage",
+          name: `${zodiac.signName} — Vedic Zodiac Profile`,
+          url: `${baseUrl}/astro/zodiac/${zodiac.slug}`,
+          description: personality,
+          inLanguage: "en-IN",
+        },
+        lang: "en",
+      },
+      undefined,
+      false
+    );
+  }, [zodiac, sign]);
 
   const activeForecast = period === "weekly" ? weekly : period === "monthly" ? monthly : daily;
 

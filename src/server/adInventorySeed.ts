@@ -20,7 +20,7 @@ export const DEFAULT_AD_SYSTEM_SETTINGS: AdSystemSettings = {
   sponsoredLabelText: "Sponsored",
   advertisementLabelText: "Advertisement",
   isolateAstroCampaigns: true,
-  adsenseFallbackEnabled: true,
+  adsenseFallbackEnabled: false,
   adsensePublisherId: "ca-pub-3337012180933768",
 };
 

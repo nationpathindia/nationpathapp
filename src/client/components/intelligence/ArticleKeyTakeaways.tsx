@@ -1,5 +1,5 @@
-import { Check } from "lucide-react";
-import ArticleIntelligenceSection from "./ArticleIntelligenceSection";
+import { Lightbulb } from "lucide-react";
+import ExpandableSection from "./ExpandableSection";
 
 interface ArticleKeyTakeawaysProps {
   takeaways?: string[] | null;
@@ -10,35 +10,45 @@ export default function ArticleKeyTakeaways({ takeaways }: ArticleKeyTakeawaysPr
   if (items.length === 0) return null;
 
   return (
-    <ArticleIntelligenceSection
-      title="Key Takeaways"
-      subtitle="Essential Summary Points"
-      accentColor="bg-[#EA661B]"
+    <ExpandableSection
+      header={
+        <div className="flex items-center gap-3">
+          <div className="relative flex items-center">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#EA661B]/15 to-[#F59E0B]/15 border border-[#EA661B]/30 flex items-center justify-center shrink-0">
+              <Lightbulb size={17} className="text-[#EA661B]" />
+            </div>
+            <span className="absolute left-0 top-0 bottom-0 w-[2px] bg-gradient-to-b from-[#EA661B] to-transparent ml-[3px]" aria-hidden="true" />
+          </div>
+          <div>
+            <p className="text-[10px] font-extrabold uppercase tracking-[0.18em] text-[#EA661B]">
+              ESSENTIAL INSIGHTS
+            </p>
+            <h3 className="text-base sm:text-lg font-bold text-[#111111] font-serif mt-0.5 tracking-tight">
+              Key Takeaways
+            </h3>
+          </div>
+        </div>
+      }
+      defaultExpanded={false}
+      aria-label="Key takeaways"
+      className="border-b border-[#E7DFD2]"
+      headerClassName="py-2"
     >
       <div className="space-y-3">
         {items.map((point, idx) => (
           <div
             key={idx}
-            className="relative overflow-hidden rounded-xl border border-[#F6D5B0] bg-gradient-to-r from-[#FFF9F2] to-white shadow-sm"
+            className="relative flex items-start gap-3 pl-4 py-2.5 border-l-2 border-[#EA661B]/20 hover:border-[#EA661B] hover:bg-[#FAF7F1]/50 transition-colors"
           >
-            {/* 3-line saffron rail */}
-            <div className="absolute left-0 top-0 bottom-0 flex w-2.5" aria-hidden="true">
-              <span className="w-1 bg-[#EA661B]" />
-              <span className="w-[3px] bg-[#FB923C]" />
-              <span className="w-[3px] bg-[#FED7AA]" />
-            </div>
-
-            <div className="pl-7 pr-5 py-3.5 flex items-start gap-3">
-              <span className="mt-0.5 w-5 h-5 rounded-md bg-[#EA661B]/12 text-[#EA661B] flex items-center justify-center shrink-0">
-                <Check size={13} strokeWidth={2.8} />
-              </span>
-              <p className="text-sm sm:text-[15px] text-[#1E293B] leading-relaxed font-medium">
-                {point}
-              </p>
-            </div>
+            <span className="mt-1.5 shrink-0 w-6 h-6 rounded-full bg-gradient-to-br from-[#EA661B] to-[#FB923C] text-white font-extrabold text-xs flex items-center justify-center shadow-[0_2px_6px_rgba(234,102,27,0.3)]">
+              {idx + 1}
+            </span>
+            <p className="text-sm sm:text-[15px] text-[#1E293B] leading-relaxed font-medium text-wrap-pretty">
+              {point}
+            </p>
           </div>
         ))}
       </div>
-    </ArticleIntelligenceSection>
+    </ExpandableSection>
   );
 }

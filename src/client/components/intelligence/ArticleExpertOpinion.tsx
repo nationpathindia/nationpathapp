@@ -1,5 +1,5 @@
 import { Quote } from "lucide-react";
-import ArticleIntelligenceSection from "./ArticleIntelligenceSection";
+import ExpandableSection from "./ExpandableSection";
 
 export interface NormalizedExpertOpinion {
   name?: string;
@@ -18,12 +18,8 @@ function normalizeOpinions(input: ArticleExpertOpinionProps["expertOpinion"]): N
     if (!trimmed) return [];
     try {
       const parsed = JSON.parse(trimmed);
-      if (Array.isArray(parsed) || typeof parsed === "object") {
-        return normalizeOpinions(parsed);
-      }
-    } catch {
-      // plain string quote
-    }
+      if (Array.isArray(parsed) || typeof parsed === "object") return normalizeOpinions(parsed);
+    } catch {}
     return [{ quote: trimmed, name: "Subject Matter Expert" }];
   }
   if (Array.isArray(input)) {
@@ -32,11 +28,7 @@ function normalizeOpinions(input: ArticleExpertOpinionProps["expertOpinion"]): N
         if (!item) return null;
         if (typeof item === "string") return { quote: item, name: "Expert Desk" };
         if (!item.quote && !item.name) return null;
-        return {
-          name: item.name || "Domain Analyst",
-          role: item.role,
-          quote: item.quote || "",
-        };
+        return { name: item.name || "Domain Analyst", role: item.role, quote: item.quote || "" };
       })
       .filter((x): x is NormalizedExpertOpinion => Boolean(x && x.quote.trim()));
   }
@@ -46,48 +38,73 @@ function normalizeOpinions(input: ArticleExpertOpinionProps["expertOpinion"]): N
   return [];
 }
 
+function initials(name: string): string {
+  return name
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p[0])
+    .join("")
+    .toUpperCase() || "NP";
+}
+
 export default function ArticleExpertOpinion({ expertOpinion }: ArticleExpertOpinionProps) {
   const quotes = normalizeOpinions(expertOpinion);
   if (quotes.length === 0) return null;
 
   return (
-    <ArticleIntelligenceSection
-      title="Expert Opinion"
-      subtitle="Domain Perspectives & Commentary"
-      accentColor="bg-[#163C80]"
+    <ExpandableSection
+      header={
+        <div className="flex items-center gap-3">
+          <div className="relative flex items-center">
+            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#163C80]/15 to-[#EA661B]/15 border border-[#163C80]/30 flex items-center justify-center shrink-0">
+              <Quote size={17} className="text-[#EA661B]" />
+            </div>
+            <span className="absolute left-0 top-0 bottom-0 w-[2px] bg-gradient-to-b from-[#163C80] to-transparent ml-[3px]" aria-hidden="true" />
+          </div>
+          <div>
+            <p className="text-[10px] font-extrabold uppercase tracking-[0.18em] text-[#163C80]">
+              EXPERT PERSPECTIVE
+            </p>
+            <h3 className="text-base sm:text-lg font-bold text-[#111111] font-serif mt-0.5 tracking-tight">
+              Expert Opinion
+            </h3>
+          </div>
+        </div>
+      }
+      defaultExpanded={false}
+      aria-label="Expert opinion"
+      className="border-b border-[#E7DFD2]"
+      headerClassName="py-2"
     >
-      <div className={`grid gap-4 ${quotes.length > 1 ? "sm:grid-cols-2" : "grid-cols-1"}`}>
+      <div className="space-y-5">
         {quotes.map((op, idx) => (
-          <blockquote
-            key={idx}
-            className="relative overflow-hidden rounded-2xl border border-[#E7DFD2] bg-gradient-to-br from-[#FAF7F1] to-white shadow-sm"
-          >
-            {/* 3-line editorial indigo-gold rail */}
-            <div className="absolute left-0 top-0 bottom-0 flex w-2.5" aria-hidden="true">
-              <span className="w-1 bg-[#163C80]" />
-              <span className="w-[3px] bg-[#8B6A25]" />
-              <span className="w-[3px] bg-[#D4B46A]" />
+          <blockquote key={idx} className="relative pl-4 border-l-2 border-[#163C80]/20 hover:border-[#163C80] hover:bg-[#FAF7F1]/50 transition-colors">
+            <div className="absolute -left-3 top-1 text-[32px] font-serif font-bold leading-none text-[#163C80]/15">
+              &ldquo;
             </div>
-
-            <div className="pl-6 pr-5 py-4 space-y-3">
-              <Quote size={16} className="text-[#EA661B]" />
-              <p className="text-sm sm:text-[15px] italic text-[#1C1917] leading-relaxed">
-                &ldquo;{op.quote}&rdquo;
-              </p>
-              {(op.name || op.role) && (
-                <footer className="pt-2 border-t border-[#E7DFD2] text-xs font-bold text-[#163C80]">
+            <p className="text-base sm:text-[16px] italic text-[#1C1917] leading-relaxed font-medium text-wrap-pretty">
+              &ldquo;{op.quote}&rdquo;
+            </p>
+            <footer className="mt-4 flex items-center gap-3">
+              <div className="shrink-0 w-10 h-10 rounded-full bg-gradient-to-br from-[#163C80]/15 to-[#EA661B]/15 border border-[#163C80]/20 flex items-center justify-center">
+                <span className="text-xs font-extrabold text-[#163C80]">
+                  {initials(op.name || "Expert")}
+                </span>
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-[#111111] leading-tight truncate">
                   {op.name || "Editorial Analyst"}
-                  {op.role ? (
-                    <span className="block text-[11px] font-medium text-[#5f6368] mt-0.5">
-                      {op.role}
-                    </span>
-                  ) : null}
-                </footer>
-              )}
-            </div>
+                </div>
+                {op.role && (
+                  <div className="text-[11px] font-medium text-[#5f6368] leading-tight truncate">
+                    {op.role}
+                  </div>
+                )}
+              </div>
+            </footer>
           </blockquote>
         ))}
       </div>
-    </ArticleIntelligenceSection>
+    </ExpandableSection>
   );
 }

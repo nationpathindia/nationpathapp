@@ -1,5 +1,46 @@
 import { GoogleGenAI, Type } from "@google/genai";
-import { SUPPORTED_LANGUAGES, type Article, type StorySlide, type SupportedLanguage } from "../shared/types";
+import { SUPPORTED_LANGUAGES, type Article, type IngestedFeedItem, type StorySlide, type SupportedLanguage } from "../shared/types";
+import { generateWithCloudflareAI, hasCloudflareAIConfig, type CloudflareEnv } from "./aiProviders";
+import type { WireDraftGenerated } from "./rssAndElectionSync";
+
+function cloudflareEnvFromProcess(): CloudflareEnv {
+  return {
+    CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID,
+    CLOUDFLARE_AI_API_TOKEN: process.env.CLOUDFLARE_AI_API_TOKEN,
+    CF_AI_API_TOKEN: process.env.CF_AI_API_TOKEN,
+    CLOUDFLARE_AI_GATEWAY_ID: process.env.CLOUDFLARE_AI_GATEWAY_ID,
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+  };
+}
+
+function parseAiJsonObject(text: string): Record<string, unknown> {
+  const cleaned = String(text || "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start < 0 || end <= start) throw new Error("AI response did not contain a JSON object.");
+  return JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
+}
+
+function stringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.map((v) => String(v)).filter(Boolean) : [];
+}
+
+// Canonical draft seal: every AI-generated draft must remain "draft" and
+// "unverified" until a human editor approves it. Never approved/published.
+export const DRAFT_STATUS = "draft" as const;
+export const DRAFT_VERIFICATION_STATUS = "unverified" as const;
+
+export function aiDraftSeal(): {
+  status: typeof DRAFT_STATUS;
+  verificationStatus: typeof DRAFT_VERIFICATION_STATUS;
+  contentOrigin: "ai";
+} {
+  return {
+    status: DRAFT_STATUS,
+    verificationStatus: DRAFT_VERIFICATION_STATUS,
+    contentOrigin: "ai",
+  };
+}
 
 export function hasGeminiApiKey(): boolean {
   return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 8);
@@ -19,7 +60,7 @@ export function resolveGeminiModel(): string {
   return "gemini-4-hydrogen";
 }
 
-function getGeminiClient(): GoogleGenAI {
+export function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY is not configured in server secrets.");
@@ -28,7 +69,7 @@ function getGeminiClient(): GoogleGenAI {
     apiKey,
     httpOptions: {
       headers: {
-        "User-Agent": "aistudio-build",
+        "User-Agent": "nationpath-build",
       },
     },
   });
@@ -64,7 +105,7 @@ export async function embedTextsWithGemini(texts: string[]): Promise<Array<numbe
   return embeddings;
 }
 
-export async function enhanceArticleWithAI(title: string, content: string): Promise<{
+async function enhanceArticleWithGemini(title: string, content: string): Promise<{
   shortBrief: string;
   whyItMatters: string;
   keyHighlights: string[];
@@ -106,6 +147,102 @@ export async function enhanceArticleWithAI(title: string, content: string): Prom
   };
 }
 
+// Manual editorial AI is Cloudflare-first (Workers AI) with Gemini fallback,
+// per the locked Final Newsroom decision. Automated RSS generation stays
+// Gemini-only (see generateArticleDraftFromWire below).
+export async function enhanceArticleWithAI(title: string, content: string): Promise<{
+  shortBrief: string;
+  whyItMatters: string;
+  keyHighlights: string[];
+  keyTakeaways: string[];
+  hindiTitle: string;
+  hindiExcerpt: string;
+}> {
+  const env = cloudflareEnvFromProcess();
+  if (hasCloudflareAIConfig(env)) {
+    try {
+      const plainText = content.replace(/<[^>]+>/g, " ").slice(0, 4000);
+      const result = await generateWithCloudflareAI(env, {
+        systemInstruction:
+          "You are an independent senior editor at Nation Path India. Produce concise, factual, neutral editorial intelligence without hype. Respond with JSON only.",
+        prompt: `Analyze this Nation Path India news article and return structured editorial intelligence and Hindi translation as JSON with keys shortBrief, whyItMatters, keyHighlights (array), keyTakeaways (array), hindiTitle, hindiExcerpt.\nTitle: ${title}\nBody: ${plainText}`,
+        responseSchema: {
+          type: "object",
+          properties: {
+            shortBrief: { type: "string" },
+            whyItMatters: { type: "string" },
+            keyHighlights: { type: "array", items: { type: "string" } },
+            keyTakeaways: { type: "array", items: { type: "string" } },
+            hindiTitle: { type: "string" },
+            hindiExcerpt: { type: "string" },
+          },
+        },
+      });
+      const parsed = parseAiJsonObject(result.text);
+      return {
+        shortBrief: String(parsed.shortBrief || ""),
+        whyItMatters: String(parsed.whyItMatters || ""),
+        keyHighlights: stringArray(parsed.keyHighlights),
+        keyTakeaways: stringArray(parsed.keyTakeaways),
+        hindiTitle: String(parsed.hindiTitle || title),
+        hindiExcerpt: String(parsed.hindiExcerpt || ""),
+      };
+    } catch (err) {
+      console.warn("[AI] Cloudflare enhancement failed, falling back to Gemini:", err instanceof Error ? err.message : err);
+    }
+  }
+  return enhanceArticleWithGemini(title, content);
+}
+
+export async function generateArticleDraftFromWireWithKey(item: IngestedFeedItem, apiKey: string): Promise<WireDraftGenerated> {
+  const cleanKey = String(apiKey || "").trim();
+  if (cleanKey.length <= 8) {
+    throw new Error("GEMINI_API_KEY is not configured for automated RSS draft generation.");
+  }
+  const ai = new GoogleGenAI({
+    apiKey: cleanKey,
+    httpOptions: { headers: { "User-Agent": "nationpath-rss-automation" } },
+  });
+  const response = await ai.models.generateContent({
+    model: resolveGeminiModel(),
+    contents: `Draft a factual NationPath India news article in English from this single wire/RSS item. Use ONLY the headline and summary supplied below. Never invent quotes, statistics, names, dates, places, or outcomes that are not present in the supplied text; if a detail is missing, omit it or say the report does not specify. Write a short lead plus 3-5 body paragraphs as clean HTML (<p> tags only). Keep proper nouns and numbers exactly as supplied.\n\nSource: ${item.sourceName}\nWire Headline: ${item.title}\nWire Summary: ${item.description}\nOriginal URL: ${item.sourceUrl}`,
+    config: {
+      systemInstruction:
+        "You are a senior journalist at NationPath India. Produce a concise, neutral, publication-grade draft grounded exclusively in the supplied wire text. Anti-fabrication is mandatory: no invented facts, quotes, numbers, or attributions. The draft will be held for human editor review and must never be written as already verified beyond the wire summary.",
+      responseMimeType: "application/json",
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          title: { type: Type.STRING },
+          excerpt: { type: Type.STRING },
+          content: { type: Type.STRING },
+          shortBrief: { type: Type.STRING },
+          whyItMatters: { type: Type.STRING },
+          keyHighlights: { type: Type.ARRAY, items: { type: Type.STRING } },
+          keyTakeaways: { type: Type.ARRAY, items: { type: Type.STRING } },
+          tags: { type: Type.ARRAY, items: { type: Type.STRING } },
+        },
+        required: ["title", "excerpt", "content"],
+      },
+    },
+  });
+  const parsed = JSON.parse((response.text ?? "{}").trim()) as Record<string, unknown>;
+  return {
+    title: String(parsed.title || item.title),
+    excerpt: String(parsed.excerpt || item.description),
+    content: String(parsed.content || `<p>${item.description}</p>`),
+    shortBrief: String(parsed.shortBrief || item.description),
+    whyItMatters: String(parsed.whyItMatters || ""),
+    keyHighlights: stringArray(parsed.keyHighlights),
+    keyTakeaways: stringArray(parsed.keyTakeaways),
+    tags: stringArray(parsed.tags),
+  };
+}
+
+export async function generateArticleDraftFromWire(item: IngestedFeedItem): Promise<WireDraftGenerated> {
+  return generateArticleDraftFromWireWithKey(item, process.env.GEMINI_API_KEY || "");
+}
+
 export async function translateArticleContent(input: {
   title: string;
   excerpt: string;
@@ -124,6 +261,38 @@ export async function translateArticleContent(input: {
   modelUsed: string;
 }> {
   const langMeta = SUPPORTED_LANGUAGES.find((l) => l.code === input.targetLanguage) || SUPPORTED_LANGUAGES[0];
+  const cfEnv = cloudflareEnvFromProcess();
+  if (hasCloudflareAIConfig(cfEnv)) {
+    try {
+      const result = await generateWithCloudflareAI(cfEnv, {
+        systemInstruction: `You are a bilingual newsroom copy editor fluent in ${langMeta.name} (${langMeta.nativeLabel}) and English. Produce accurate, journalistic ${langMeta.name} copy without altering facts or numbers. Respond with JSON only.`,
+        prompt: `Translate this Nation Path India journalism piece into ${langMeta.name} (${langMeta.nativeLabel}, language code '${langMeta.code}'). Preserve HTML paragraph/heading tags cleanly in content and keep proper nouns/numbers exact. Return JSON with keys title, excerpt, content, shortBrief, whyItMatters.\n\nTitle: ${input.title}\nExcerpt: ${input.excerpt}\nShort Brief: ${input.shortBrief || ""}\nWhy It Matters: ${input.whyItMatters || ""}\nBody HTML:\n${input.content.slice(0, 7500)}`,
+        responseSchema: {
+          type: "object",
+          properties: {
+            title: { type: "string" },
+            excerpt: { type: "string" },
+            content: { type: "string" },
+            shortBrief: { type: "string" },
+            whyItMatters: { type: "string" },
+          },
+        },
+      });
+      const parsed = parseAiJsonObject(result.text);
+      return {
+        language: input.targetLanguage,
+        title: String(parsed.title || input.title),
+        excerpt: String(parsed.excerpt || input.excerpt),
+        content: String(parsed.content || input.content),
+        shortBrief: String(parsed.shortBrief || input.shortBrief || ""),
+        whyItMatters: String(parsed.whyItMatters || input.whyItMatters || ""),
+        isMachineTranslated: true,
+        modelUsed: result.modelUsed,
+      };
+    } catch (err) {
+      console.warn("[AI] Cloudflare translation failed, falling back to Gemini:", err instanceof Error ? err.message : err);
+    }
+  }
   if (!hasGeminiApiKey()) {
     throw new Error("GEMINI_API_KEY is required for AI translation into " + langMeta.name);
   }
@@ -273,6 +442,7 @@ export async function generateRagNewsDraft(
       keyHighlights: retrievedChunks.slice(0, 3).map((c) => `${c.documentTitle}: ${c.content.slice(0, 110)}`),
       keyTakeaways: ["Draft held in review queue pending desk approval."],
       tags: ["Newsroom Draft", "Source-Grounded"],
+      verificationStatus: DRAFT_VERIFICATION_STATUS,
       citationsNote: `Sources: ${[...new Set(retrievedChunks.map((c) => c.documentTitle))].join(", ")}`,
       modelUsed: "lexical-draft-fallback",
     };
@@ -313,6 +483,7 @@ export async function generateRagNewsDraft(
     keyHighlights: Array.isArray(parsed.keyHighlights) ? parsed.keyHighlights : [],
     keyTakeaways: Array.isArray(parsed.keyTakeaways) ? parsed.keyTakeaways : [],
     tags: Array.isArray(parsed.tags) ? parsed.tags : [],
+    verificationStatus: parsed.verificationStatus === DRAFT_STATUS ? DRAFT_STATUS : DRAFT_VERIFICATION_STATUS,
     citationsNote: parsed.citationsNote || "",
     modelUsed: "gemini-4-hydrogen",
   };
@@ -421,6 +592,69 @@ export async function checkHeadlineDuplicateWithAI(
       matches: highLexical.map((m) => ({ ...m, reason: `Lexical headline overlap (${Math.round(m.similarity * 100)}%)` })),
     };
   }
+}
+
+/**
+ * Native deterministic story slide generator — no AI, no external services.
+ * Builds a 4-slide vertical Story from the article's canonical fields:
+ * headline, featured thumbnail, excerpt, URL, category, date.
+ */
+export function generateStorySlidesFromArticleNative(article: Article): Omit<StorySlide, "id">[] {
+  const categoryName = article.category?.name || "India";
+  const categorySlug = article.category?.slug || "india";
+  const articleUrl = `/news/${categorySlug}/${article.slug}`;
+  const excerpt = (article.excerpt || "").slice(0, 240);
+  const publishedAt = article.publishedAt || article.updatedAt || new Date().toISOString();
+  const dateLabel = new Date(publishedAt).toLocaleDateString("en-IN", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "Asia/Kolkata",
+  });
+
+  const palette = ["#163C80", "#0B1220", "#1E3A8A", "#8B6A25"];
+  const slides: Omit<StorySlide, "id">[] = [
+    {
+      slideOrder: 1,
+      mediaType: article.primaryImage ? "image" : "gradient",
+      mediaUrl: article.primaryImage || undefined,
+      bgColor: palette[0],
+      kicker: categoryName.toUpperCase(),
+      headline: article.title.slice(0, 90),
+      caption: excerpt.slice(0, 160),
+      durationMs: 8000,
+    },
+    {
+      slideOrder: 2,
+      mediaType: "gradient",
+      bgColor: palette[1],
+      kicker: "WHAT NEWS SAYS",
+      headline: article.title.slice(0, 80),
+      caption: excerpt.slice(0, 200),
+      durationMs: 8000,
+    },
+    {
+      slideOrder: 3,
+      mediaType: "gradient",
+      bgColor: palette[2],
+      kicker: "MORE ON THIS",
+      headline: article.excerpt ? article.excerpt.slice(0, 120) : article.title.slice(0, 120),
+      caption: `${categoryName} · ${dateLabel} · NationPath India`,
+      durationMs: 8000,
+    },
+    {
+      slideOrder: 4,
+      mediaType: "gradient",
+      bgColor: palette[3],
+      kicker: "READ THE FULL STORY",
+      headline: article.title.slice(0, 80),
+      caption: articleUrl,
+      ctaLabel: "Read Full Story",
+      ctaUrl: articleUrl,
+      durationMs: 10000,
+    },
+  ];
+  return slides;
 }
 
 export async function generateStorySlidesFromArticle(article: Article): Promise<Omit<StorySlide, "id">[]> {

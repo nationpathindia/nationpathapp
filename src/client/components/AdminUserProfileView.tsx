@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from "react";
+import { Trash2 } from "lucide-react";
 import { useApp } from "../context/AppContext";
+import { DeleteUserDialog } from "./DeleteUserDialog";
 
 export function AdminUserProfileView({ userId }: { userId: string }) {
-  const { token, navigate } = useApp();
+  const { token, navigate, user: currentUser } = useApp();
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
@@ -16,6 +18,7 @@ export function AdminUserProfileView({ userId }: { userId: string }) {
   const [pwSaving, setPwSaving] = useState(false);
   const [pwErr, setPwErr] = useState<string | null>(null);
   const [pwMsg, setPwMsg] = useState<string | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
 
   const headers = (): Record<string, string> => {
     const h: Record<string, string> = { "Content-Type": "application/json" };
@@ -115,6 +118,15 @@ export function AdminUserProfileView({ userId }: { userId: string }) {
             <div className="flex gap-3">
               <button type="button" onClick={save} disabled={saving} className="px-5 py-2.5 rounded-lg bg-[#163C80] text-white text-sm font-semibold disabled:opacity-50">{saving ? "Saving..." : "Save changes"}</button>
               <button type="button" onClick={() => { setName(data.user.name || ""); setMobile(data.user.mobile || ""); }} className="px-5 py-2.5 rounded-lg border text-sm font-semibold">Cancel</button>
+              {currentUser?.role === "superadmin" && data.user.id !== currentUser.id && (
+                <button
+                  type="button"
+                  onClick={() => setDeleteOpen(true)}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-red-600 text-white text-sm font-semibold hover:bg-red-700"
+                >
+                  <Trash2 size={14} /> Delete user
+                </button>
+              )}
             </div>
           </div>
           <div className="border rounded p-4 space-y-3 mt-6">
@@ -122,13 +134,13 @@ export function AdminUserProfileView({ userId }: { userId: string }) {
             {pwErr && <p className="text-red-700 text-sm">{pwErr}</p>}
             {pwMsg && <p className="text-green-700 text-sm">{pwMsg}</p>}
             <label className="block text-sm font-semibold">Current Password
-              <input type="password" className="mt-1 w-full border rounded px-3 py-2" value={cpw} onChange={(e) => setCpw(e.target.value)} />
+              <input type="password" autoComplete="current-password" className="mt-1 w-full border rounded px-3 py-2" value={cpw} onChange={(e) => setCpw(e.target.value)} />
             </label>
             <label className="block text-sm font-semibold">New Password
-              <input type="password" className="mt-1 w-full border rounded px-3 py-2" value={npw} onChange={(e) => setNpw(e.target.value)} />
+              <input type="password" autoComplete="new-password" className="mt-1 w-full border rounded px-3 py-2" value={npw} onChange={(e) => setNpw(e.target.value)} />
             </label>
             <label className="block text-sm font-semibold">Confirm New Password
-              <input type="password" className="mt-1 w-full border rounded px-3 py-2" value={cpw2} onChange={(e) => setCpw2(e.target.value)} />
+              <input type="password" autoComplete="new-password" className="mt-1 w-full border rounded px-3 py-2" value={cpw2} onChange={(e) => setCpw2(e.target.value)} />
             </label>
             <button type="button" onClick={changePassword} disabled={pwSaving} className="px-5 py-2.5 rounded-lg bg-[#163C80] text-white text-sm font-semibold disabled:opacity-50">{pwSaving ? "Changing..." : "Change Password"}</button>
           </div>
@@ -146,6 +158,11 @@ export function AdminUserProfileView({ userId }: { userId: string }) {
           ) : <p className="text-sm text-[#5f6368]">No activity.</p>}
         </div>
       )}
+      <DeleteUserDialog
+        target={deleteOpen && data?.user ? { id: data.user.id, name: data.user.name, email: data.user.email, role: data.user.role } : null}
+        onClose={() => setDeleteOpen(false)}
+        onDeleted={() => { setDeleteOpen(false); navigate("/admin"); }}
+      />
     </main>
   );
 }

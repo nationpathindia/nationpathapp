@@ -139,7 +139,7 @@ export function StoryViewerModal() {
           <div className="flex items-center justify-between text-white text-xs">
             <div className="flex items-center gap-2">
               <img
-                src="/assets/aistudio/favicon-96x96_5f9c9d94.png"
+                src="/assets/nationpathassets/favicon-96x96_5f9c9d94.png"
                 alt="NationPath"
                 className="w-6 h-6 rounded-full"
               />

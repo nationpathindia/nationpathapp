@@ -32,7 +32,7 @@ const SOCIAL_CHANNELS = [
   {
     id: "facebook",
     label: "Facebook",
-    href: "https://www.facebook.com/profile.php?id=61587529251948",
+    href: "https://www.facebook.com/p/Nation-Path-61591470904979/",
     icon: Facebook,
   },
   {
@@ -868,8 +868,21 @@ export function Footer() {
           </div>
 
           <p className="text-sm text-white/75 leading-relaxed">
-            Independent digital journalism, verified live coverage, Indian election intelligence, Vedic astrology D1–D60 insights, and student curiosity learning across 6 Indian languages.
+            Independent digital newsroom delivering verified breaking news, India and world coverage, election reporting and in-depth analysis. Explore Vedic astrology insights and educational learning content for kids.
           </p>
+
+          {/* Identity hierarchy (AW Stage 6): News primary, Vedic Astrology secondary, Kids third. */}
+          <div className="space-y-1 pt-1" aria-label="NationPath areas">
+            <button type="button" onClick={() => navigate("/")} className="block text-left text-sm font-bold text-white hover:text-[#E7C978] transition">
+              News
+            </button>
+            <button type="button" onClick={() => navigate("/astro")} className="block text-left text-xs font-semibold text-white/80 hover:text-white transition">
+              Vedic Astrology
+            </button>
+            <button type="button" onClick={() => navigate("/kids")} className="block text-left text-xs text-white/60 hover:text-white transition">
+              Kids Learning Lab
+            </button>
+          </div>
 
           <div className="space-y-2.5 pt-1">
             <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-white/60">
@@ -939,8 +952,8 @@ export function Footer() {
           <div className="space-y-2">
             {[
               { label: "Election Hub", sub: "Lok Sabha & Assembly", path: "/elections" },
-              { label: "Vedic Astro", sub: "Kundli, Dasha & Panchang", path: "/astro" },
-              { label: "Kids Zone", sub: "Bilingual Curiosity Lab", path: "/kids" },
+              { label: "Vedic Astrology", sub: "Kundli, Dasha & Panchang", path: "/astro" },
+              { label: "Kids Learning Lab", sub: "Bilingual Curiosity Lab", path: "/kids" },
             ].map((hub) => (
               <button
                 key={hub.path}

@@ -8,6 +8,28 @@ import {
   type SupportedLanguage,
 } from "../../shared/types";
 
+// AW Stage 6 (owner-approved exact homepage SEO): single source of truth
+// shared by the static shell (index.html) and client hydration, so the
+// homepage title/description are identical before and after JS runs and
+// cannot be overwritten by stale stored seoSettings values.
+export const HOMEPAGE_SEO_TITLE = "NationPath | Breaking News, World News, Elections, Astro & Kids";
+export const HOMEPAGE_SEO_DESCRIPTION =
+  "NationPath India is an independent digital newsroom covering verified breaking news, India and world affairs, elections and in-depth analysis, with Vedic astrology insights and educational content for kids.";
+
+// Safe date parsing for D1 timestamps that may arrive as JSON-encoded strings
+// (e.g. "\"2026-12-25T04:30:00.000Z\"") which break new Date(). Returns null
+// when no valid date can be parsed so callers can omit the date gracefully.
+export function safeDate(value: string | null | undefined): Date | null {
+  if (value === null || value === undefined) return null;
+  let s = String(value).trim();
+  // Strip surrounding quotes if the value is a JSON-encoded string
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    s = s.slice(1, -1);
+  }
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? null : d;
+}
+
 export interface SeoMetadataPayload {
   title: string;
   description: string;
@@ -125,14 +147,6 @@ function ensureAnalyticsAndAdScripts(canonicalPath: string, globalSeo?: SeoSetti
 
   if (isValidPub) {
     upsertMeta("name", "google-adsense-account", normalizedPub);
-    if (!isAdRestrictedRoute && !document.querySelector('script[data-np-adsense="1"]')) {
-      const adsScript = document.createElement("script");
-      adsScript.async = true;
-      adsScript.crossOrigin = "anonymous";
-      adsScript.src = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(normalizedPub)}`;
-      adsScript.setAttribute("data-np-adsense", "1");
-      document.head.appendChild(adsScript);
-    }
   }
 
   // 3. Adcash AutoTag (zoneId: 3dnftklhom) — strictly blocked on /kids, /admin, and Pro users
@@ -261,6 +275,12 @@ export function applySeoMetadata(payload: SeoMetadataPayload, globalSeo?: SeoSet
   ensureAnalyticsAndAdScripts(payload.canonicalPath || window.location.pathname || "/", globalSeo, isProUser);
 }
 
+export function languageToInLanguage(language?: SupportedLanguage | string): string {
+  if (!language) return "en-IN";
+  const item = SUPPORTED_LANGUAGES.find((l) => l.code === language);
+  return item ? item.hreflang : "en-IN";
+}
+
 export function buildArticleJsonLd(article: Article, baseUrl = "https://nationpathindia.com") {
   const cleanBase = baseUrl.replace(/\/+$/, "");
   const articleUrl = `${cleanBase}/news/${article.category?.slug || "india"}/${article.slug}`;
@@ -305,13 +325,13 @@ export function buildArticleJsonLd(article: Article, baseUrl = "https://nationpa
         },
       ],
       datePublished: article.publishedAt,
-      dateModified: article.publishedAt,
+      dateModified: article.dateModified || article.publishedAt,
       isAccessibleForFree: true,
-      inLanguage: article.language === "hi" ? "hi-IN" : article.language === "ne" ? "ne-NP" : "en-IN",
+      inLanguage: languageToInLanguage(article.language),
       articleSection: article.subcategory
         ? `${article.category?.name || "News"} > ${article.subcategory.name}`
         : article.category?.name || "News",
-      keywords: (article.seoKeywords || article.tags || []).join(", "),
+      keywords: (Array.isArray(article.seoKeywords) ? article.seoKeywords : Array.isArray(article.tags) ? article.tags : []).join(", "),
       speakable: {
         "@type": "SpeakableSpecification",
         cssSelector: ["h1", ".news-body"],
@@ -340,7 +360,7 @@ export function buildArticleJsonLd(article: Article, baseUrl = "https://nationpa
     },
   ];
 
-  if (article.faqItems && article.faqItems.length > 0) {
+  if (article.faqItems && Array.isArray(article.faqItems) && article.faqItems.length > 0) {
     schemas.push({
       "@context": "https://schema.org",
       "@type": "FAQPage",
@@ -418,7 +438,7 @@ export function useRouteSeo(route: string, globalSeo?: SeoSettings, lang?: Suppo
         "https://www.youtube.com/@nationpathindia",
         "https://x.com/nationpathindia",
         "https://www.instagram.com/nationpathindia",
-        "https://www.facebook.com/nationpathindia",
+        "https://www.facebook.com/p/Nation-Path-61591470904979/",
         "https://t.me/nationpathindia",
         "https://www.linkedin.com/company/nationpathindia",
       ],
@@ -441,10 +461,8 @@ export function useRouteSeo(route: string, globalSeo?: SeoSettings, lang?: Suppo
 
     const routeMap: Record<string, SeoMetadataPayload> = {
       "/": {
-        title: "NationPath — Breaking News, Election Intelligence & Vedic Astro",
-        description:
-          globalSeo?.defaultDescription ||
-          "NationPath is an independent digital newsroom delivering verified breaking news, Lok Sabha & Vidhan Sabha election intelligence, Vedic astrology D1-D60, and Kids Learning Lab.",
+        title: HOMEPAGE_SEO_TITLE,
+        description: HOMEPAGE_SEO_DESCRIPTION,
         canonicalPath: "/",
         themeColor: "#163C80",
         jsonLd: [orgSchema, webSiteSchema],

@@ -2,7 +2,7 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  */
-import React, { useEffect, useState } from "react";
+import React, { Suspense, lazy, useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { AppProvider, useApp } from "./client/context/AppContext";
 import { BreakingTickerBar, Footer, Header } from "./client/components/Layout";
@@ -13,33 +13,137 @@ import {
   KidsHeader,
 } from "./client/components/IndependentPortalShells";
 import { NewsHomePage } from "./client/components/NewsHomePage";
-import { ArticleReaderPage } from "./client/components/ArticleReaderPage";
-import {
-  AboutPage,
-  CategoryPage,
-  EditorialPolicyPage,
-  LiveCenterPage,
-  PollsPage,
-} from "./client/components/CategoryAndInstitutionalPages";
-import {
-  ContactPage,
-  CookiePolicyPage,
-  CorrectionsGrievancePage,
-  DisclaimerPage,
-  PrivacyPolicyPage,
-  TermsPage,
-} from "./client/components/PolicyAndCompliancePages";
+import { NpRouteProgress } from "./client/components/NpRouteProgress";
+// Route-level code splitting: non-home pages load on demand so the
+// homepage initial bundle only carries home + shell + ad infrastructure.
+const ArticleReaderPage = lazy(() =>
+  import("./client/components/ArticleReaderPage").then((m) => ({ default: m.ArticleReaderPage }))
+);
+// CategoryPage/ElectionsPage stay eager: their chunks are small and lazy
+// loading caused measured CLS (fallback swap pushed the footer).
+import { CategoryPage } from "./client/components/CategoryAndInstitutionalPages";
 import { ElectionsPage } from "./client/components/ElectionsPage";
-import { TrendingPage } from "./client/components/TrendingPage";
-import { AstrologyPage, ZodiacIndexPage, ZodiacSignDetailPage } from "./client/components/AstrologyPage";
-import { StoriesHubPage, StoryViewerModal } from "./client/components/StoriesHubAndModal";
-import { AuthModal, PricingPage, PremiumMembershipPage, UpgradeModal } from "./client/components/AuthAndPricing";
-import { AdminCmsPage } from "./client/components/AdminCmsPage";
-import { AdminUserProfileView } from "./client/components/AdminUserProfileView";
-import { AdvertiserPortalPage, ReaderDashboardPage } from "./client/components/PortalsPages";
-import { ReaderProfilePage } from "./client/components/ReaderProfilePage";
-import { KidsLearningPage } from "./client/components/KidsLearningPage";
+const VoterInformationPage = lazy(() =>
+  import("./client/components/elections/VoterInformationPage").then((m) => ({ default: m.VoterInformationPage }))
+);
+const ElectionDetailPage = lazy(() =>
+  import("./client/components/elections/ElectionDetailPage").then((m) => ({ default: m.ElectionDetailPage }))
+);
+const ConstituencyProfilePage = lazy(() =>
+  import("./client/components/elections/ConstituencyProfilePage").then((m) => ({ default: m.ConstituencyProfilePage }))
+);
+const CandidateProfilePage = lazy(() =>
+  import("./client/components/elections/CandidateProfilePage").then((m) => ({ default: m.CandidateProfilePage }))
+);
+const PartyProfilePage = lazy(() =>
+  import("./client/components/elections/PartyProfilePage").then((m) => ({ default: m.PartyProfilePage }))
+);
+const ElectionComparisonPage = lazy(() =>
+  import("./client/components/elections/ElectionComparisonPage").then((m) => ({ default: m.ElectionComparisonPage }))
+);
+const ElectionLifecyclePage = lazy(() =>
+  import("./client/components/elections/ElectionLifecyclePage").then((m) => ({ default: m.ElectionLifecyclePage }))
+);
+const ElectionHistoryPage = lazy(() =>
+  import("./client/components/elections/ElectionHistoryPage").then((m) => ({ default: m.ElectionHistoryPage }))
+);
+const ElectionPostersPage = lazy(() =>
+  import("./client/components/elections/ElectionPostersPage").then((m) => ({ default: m.ElectionPostersPage }))
+);
+const LiveCenterPage = lazy(() =>
+  import("./client/components/CategoryAndInstitutionalPages").then((m) => ({ default: m.LiveCenterPage }))
+);
+const PollsPage = lazy(() =>
+  import("./client/components/CategoryAndInstitutionalPages").then((m) => ({ default: m.PollsPage }))
+);
+const AboutPage = lazy(() =>
+  import("./client/components/CategoryAndInstitutionalPages").then((m) => ({ default: m.AboutPage }))
+);
+const EditorialPolicyPage = lazy(() =>
+  import("./client/components/CategoryAndInstitutionalPages").then((m) => ({ default: m.EditorialPolicyPage }))
+);
+const ContactPage = lazy(() =>
+  import("./client/components/PolicyAndCompliancePages").then((m) => ({ default: m.ContactPage }))
+);
+const CookiePolicyPage = lazy(() =>
+  import("./client/components/PolicyAndCompliancePages").then((m) => ({ default: m.CookiePolicyPage }))
+);
+const CorrectionsGrievancePage = lazy(() =>
+  import("./client/components/PolicyAndCompliancePages").then((m) => ({ default: m.CorrectionsGrievancePage }))
+);
+const DisclaimerPage = lazy(() =>
+  import("./client/components/PolicyAndCompliancePages").then((m) => ({ default: m.DisclaimerPage }))
+);
+const PrivacyPolicyPage = lazy(() =>
+  import("./client/components/PolicyAndCompliancePages").then((m) => ({ default: m.PrivacyPolicyPage }))
+);
+const TermsPage = lazy(() =>
+  import("./client/components/PolicyAndCompliancePages").then((m) => ({ default: m.TermsPage }))
+);
+const TrendingPage = lazy(() =>
+  import("./client/components/TrendingPage").then((m) => ({ default: m.TrendingPage }))
+);
+const AstrologyPage = lazy(() =>
+  import("./client/components/AstrologyPage").then((m) => ({ default: m.AstrologyPage }))
+);
+const ZodiacIndexPage = lazy(() =>
+  import("./client/components/AstrologyPage").then((m) => ({ default: m.ZodiacIndexPage }))
+);
+const ZodiacSignDetailPage = lazy(() =>
+  import("./client/components/AstrologyPage").then((m) => ({ default: m.ZodiacSignDetailPage }))
+);
+const StoriesHubPage = lazy(() =>
+  import("./client/components/StoriesHubAndModal").then((m) => ({ default: m.StoriesHubPage }))
+);
+const StoryViewerModal = lazy(() =>
+  import("./client/components/StoriesHubAndModal").then((m) => ({ default: m.StoryViewerModal }))
+);
+const PricingPage = lazy(() =>
+  import("./client/components/AuthAndPricing").then((m) => ({ default: m.PricingPage }))
+);
+const PremiumMembershipPage = lazy(() =>
+  import("./client/components/AuthAndPricing").then((m) => ({ default: m.PremiumMembershipPage }))
+);
+const AuthModal = lazy(() =>
+  import("./client/components/AuthAndPricing").then((m) => ({ default: m.AuthModal }))
+);
+const UpgradeModal = lazy(() =>
+  import("./client/components/AuthAndPricing").then((m) => ({ default: m.UpgradeModal }))
+);
+const AdminCmsPage = lazy(() =>
+  import("./client/components/AdminCmsPage").then((m) => ({ default: m.AdminCmsPage }))
+);
+
+function AdminRouteFallback() {
+  return (
+    <main className="news-container py-20 text-center" aria-busy="true">
+      <p className="text-sm text-[#5f6368] animate-pulse">Loading admin desk…</p>
+    </main>
+  );
+}
+
+function RouteFallback() {
+  return (
+    <main className="news-container py-20 text-center md:min-h-[60vh]" aria-busy="true">
+      <p className="text-sm text-[#5f6368] animate-pulse">Loading…</p>
+    </main>
+  );
+}
+const AdvertiserPortalPage = lazy(() =>
+  import("./client/components/PortalsPages").then((m) => ({ default: m.AdvertiserPortalPage }))
+);
+const ReaderDashboardPage = lazy(() =>
+  import("./client/components/PortalsPages").then((m) => ({ default: m.ReaderDashboardPage }))
+);
+const ReaderProfilePage = lazy(() =>
+  import("./client/components/ReaderProfilePage").then((m) => ({ default: m.ReaderProfilePage }))
+);
+const KidsLearningPage = lazy(() =>
+  import("./client/components/KidsLearningPage").then((m) => ({ default: m.KidsLearningPage }))
+);
 import { MobileStickyAdBar } from "./client/components/AdSlotRenderer";
+import { AdsterraSocialBar } from "./client/components/AdsterraLoader";
+import { MonetagZoneLoader } from "./client/components/MonetagZoneLoader";
 import {
   CookieConsentBanner,
   CookiePreferencesModal,
@@ -48,6 +152,7 @@ import {
 } from "./client/components/PwaAndConsent";
 import { useRouteSeo } from "./client/utils/seo";
 import { initGA4, trackPageview } from "./client/utils/ga4";
+import { trackPageView } from "./client/utils/trackEvent";
 import type { AdSectionKey } from "./shared/types";
 
 function NotFoundPage({ path }: { path: string }) {
@@ -179,6 +284,64 @@ function RouterView() {
   if (clean === "/trending") return <TrendingPage />;
   if (clean === "/live") return <LiveCenterPage />;
   if (clean === "/elections") return <ElectionsPage />;
+  
+  // Voter Information Page: /elections/voter-information (must be before election detail pattern)
+  if (clean === "/elections/voter-information") return <VoterInformationPage />;
+  
+  // Election Comparison: /elections/compare (must be before election detail pattern)
+  if (clean === "/elections/compare") return <ElectionComparisonPage />;
+  
+  // Election Lifecycle Tracker: /elections/lifecycle (must be before election detail pattern)
+  if (clean === "/elections/lifecycle") return <ElectionLifecyclePage />;
+  
+  // Historical Elections: /elections/history (must be before election detail pattern)
+  if (clean === "/elections/history") return <ElectionHistoryPage />;
+  
+  // Election Poster Gallery: /elections/posters (must be before election detail pattern)
+  if (clean === "/elections/posters") return <ElectionPostersPage />;
+  
+  const electionDetailMatch = clean.match(/^\/elections\/([^/]+)$/);
+  if (electionDetailMatch) {
+    return <ElectionDetailPage electionSlug={decodeURIComponent(electionDetailMatch[1])} />;
+  }
+
+  // Constituency profile route: /elections/:slug/constituency/:code
+  const constituencyProfileMatch = clean.match(/^\/elections\/([^/]+)\/constituency\/([^/]+)$/);
+  if (constituencyProfileMatch) {
+    return (
+      <ConstituencyProfilePage
+        electionSlug={decodeURIComponent(constituencyProfileMatch[1])}
+        constituencyCode={decodeURIComponent(constituencyProfileMatch[2])}
+      />
+    );
+  }
+
+  // Candidate profile route: /elections/:slug/candidate/:name/:party/:constituencyCode/:state
+  const candidateProfileMatch = clean.match(/^\/elections\/([^/]+)\/candidate\/([^/]+)\/([^/]+)\/([^/]+)\/([^/]+)$/);
+  if (candidateProfileMatch) {
+    return (
+      <CandidateProfilePage
+        electionSlug={decodeURIComponent(candidateProfileMatch[1])}
+        candidateName={decodeURIComponent(candidateProfileMatch[2])}
+        partyCode={decodeURIComponent(candidateProfileMatch[3])}
+        constituencyCode={decodeURIComponent(candidateProfileMatch[4])}
+        constituencyName={decodeURIComponent(candidateProfileMatch[4])}
+        state={decodeURIComponent(candidateProfileMatch[5])}
+      />
+    );
+  }
+
+  // Party profile route: /elections/:slug/party/:code
+  const partyProfileMatch = clean.match(/^\/elections\/([^/]+)\/party\/([^/]+)$/);
+  if (partyProfileMatch) {
+    return (
+      <PartyProfilePage
+        electionSlug={decodeURIComponent(partyProfileMatch[1])}
+        partyCode={decodeURIComponent(partyProfileMatch[2])}
+      />
+    );
+  }
+
   if (clean === "/astrology" || clean === "/astro" || clean === "/astro/kundli") {
     return <AstrologyPage initialTab="kundli" />;
   }
@@ -208,9 +371,42 @@ function RouterView() {
   if (clean === "/dashboard") return <ReaderDashboardPage />;
   if (clean === "/profile") return <ReaderProfilePage />;
   if (clean === "/advertiser") return <AdvertiserPortalPage />;
-  if (clean === "/admin") return <AdminCmsPage />;
+  if (clean === "/admin") return (
+    <Suspense fallback={<AdminRouteFallback />}>
+      <AdminCmsPage />
+    </Suspense>
+  );
   const adminUserMatch = clean.match(/^\/admin\/users\/([^/]+)$/);
-  if (adminUserMatch) return <AdminCmsPage view="user" userId={decodeURIComponent(adminUserMatch[1])} />;
+  if (adminUserMatch) return (
+    <Suspense fallback={<AdminRouteFallback />}>
+      <AdminCmsPage view="user" userId={decodeURIComponent(adminUserMatch[1])} />
+    </Suspense>
+  );
+  const adminSectionMatch = clean.match(/^\/admin\/([^/]+)$/);
+  if (adminSectionMatch) {
+    const section = decodeURIComponent(adminSectionMatch[1]);
+    const validAdminSections = [
+      "dashboard", "analytics", "astro-analytics", "posts", "breaking", "trending",
+      "live", "agency", "rss", "ingestion", "rag", "media", "taxonomy", "elections",
+      "astro", "kids", "stories", "posters", "polls", "ads", "advertisers", "users",
+      "newsletter", "audit", "seo", "ai-studio", "subscription-plans", "category-tracker",
+      "ad-dashboard", "ad-advertisers", "ad-campaigns", "ad-slots", "ad-homepage",
+      "ad-article", "ad-live", "ad-trending", "ad-election", "ad-astro", "ad-category",
+      "ad-mobile", "ad-sponsorships", "ad-creatives", "ad-reports", "ad-approvals",
+      "ad-settings", "ad-invoices", "ad-billing",
+    ];
+    const sectionAlias: Record<string, string> = {
+      articles: "posts",
+    };
+    const resolvedSection = sectionAlias[section] ?? section;
+    if (validAdminSections.includes(resolvedSection)) {
+      return (
+        <Suspense fallback={<AdminRouteFallback />}>
+          <AdminCmsPage initialSection={resolvedSection} />
+        </Suspense>
+      );
+    }
+  }
 
   const subCatMatch = clean.match(/^\/category\/([^/]+)\/([^/]+)$/);
   if (subCatMatch) {
@@ -231,6 +427,14 @@ function RouterView() {
   return <LegacyRouteResolver path={clean} />;
 }
 
+function safeDecodeRouteSegment(v: string): string {
+  try {
+    return decodeURIComponent(v);
+  } catch {
+    return v;
+  }
+}
+
 function resolveRouteAdContext(route: string): {
   showSticky: boolean;
   section: AdSectionKey;
@@ -249,11 +453,13 @@ function resolveRouteAdContext(route: string): {
   if (clean === "/trending") return { showSticky: true, section: "trending" };
   if (clean === "/live") return { showSticky: true, section: "live_blog" };
   if (clean === "/elections") return { showSticky: true, section: "election" };
+  if (clean.startsWith("/elections/")) return { showSticky: true, section: "election" };
+  if (clean === "/voter-info") return { showSticky: true, section: "election" };
   if (clean.startsWith("/astro")) return { showSticky: true, section: "astro" };
   const catMatch = clean.match(/^\/category\/([^/]+)/);
-  if (catMatch) return { showSticky: true, section: "category", categorySlug: decodeURIComponent(catMatch[1]) };
+  if (catMatch) return { showSticky: true, section: "category", categorySlug: safeDecodeRouteSegment(catMatch[1]) };
   const artMatch = clean.match(/^\/news\/([^/]+)\//);
-  if (artMatch) return { showSticky: true, section: "article", categorySlug: decodeURIComponent(artMatch[1]) };
+  if (artMatch) return { showSticky: true, section: "article", categorySlug: safeDecodeRouteSegment(artMatch[1]) };
   return { showSticky: true, section: "homepage" };
 }
 
@@ -266,18 +472,33 @@ function AppShell() {
   const isAdvertiserPortal = clean === "/advertiser" || clean.startsWith("/advertiser/");
   const isIndependentPortal = isAdminPortal || isAdvertiserPortal;
 
+  const reducedRouteMotion =
+    typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
   useRouteSeo(clean, data?.seoSettings, preferredLang, Boolean(user?.isPro));
   const stickyCtx = resolveRouteAdContext(clean);
 
-  // One-time GA4 initialization on mount
+  // One-time GA4 initialization, deferred to browser idle so the gtag
+  // payload does not compete with first paint / hydration. The initial
+  // config pageview still fires (with the then-current path) at init time.
   useEffect(() => {
-    initGA4();
+    const w = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === "function") {
+      const id = w.requestIdleCallback(() => initGA4(), { timeout: 3000 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const t = window.setTimeout(() => initGA4(), 2000);
+    return () => window.clearTimeout(t);
   }, []);
 
   // Send a GA4 page view on every route change (initial load, SPA navigation,
   // and browser back/forward via popstate -> route state update).
   useEffect(() => {
     trackPageview(clean);
+    trackPageView(clean);
   }, [clean]);
 
   return (
@@ -286,6 +507,7 @@ function AppShell() {
         !isAstroPortal && !isKidsPortal ? "news-theme" : ""
       }`}
     >
+      <NpRouteProgress />
       {isAstroPortal ? (
         <AstroHeader />
       ) : isKidsPortal ? (
@@ -299,13 +521,17 @@ function AppShell() {
       <OfflineIndicator />
       <motion.div
         key={clean}
-        initial={{ opacity: 0 }}
+        initial={{ opacity: reducedRouteMotion ? 1 : 0 }}
         animate={{ opacity: 1 }}
-        transition={{ duration: 0.2, ease: "easeOut" }}
+        transition={reducedRouteMotion ? { duration: 0 } : { duration: 0.2, ease: "easeOut" }}
         className="flex-1"
       >
-        <RouterView />
+        <Suspense fallback={<RouteFallback />}>
+          <RouterView />
+        </Suspense>
       </motion.div>
+      {!isIndependentPortal && <MonetagZoneLoader />}
+      {!isIndependentPortal && <AdsterraSocialBar />}
       {isAstroPortal ? <AstroFooter /> : isKidsPortal ? <KidsFooter /> : isIndependentPortal ? null : <Footer />}
       {stickyCtx.showSticky && !isIndependentPortal && (
         <MobileStickyAdBar
@@ -317,9 +543,15 @@ function AppShell() {
       {!isIndependentPortal && <MobileBottomNav />}
       <CookieConsentBanner />
       <CookiePreferencesModal />
-      <StoryViewerModal />
-      <AuthModal />
-      <UpgradeModal />
+      <Suspense fallback={null}>
+        <StoryViewerModal />
+      </Suspense>
+      <Suspense fallback={null}>
+        <AuthModal />
+      </Suspense>
+      <Suspense fallback={null}>
+        <UpgradeModal />
+      </Suspense>
 
       <AnimatePresence>
         {toast && (

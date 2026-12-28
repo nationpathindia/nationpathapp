@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { CheckCircle2, Clock, CreditCard, History, Mail, RefreshCw, ShieldCheck, X } from "lucide-react";
 import { useApp } from "../context/AppContext";
+import { CmsConfirmDialog } from "./CmsInteraction";
 import { trackEvent } from "../utils/ga4";
 import type { AuthUser, PaymentTransaction, SubscriptionPlan, SubscriptionTier } from "../../shared/types";
 
@@ -39,10 +40,19 @@ export function AuthModal() {
   const [mode, setMode] = useState<"login" | "register" | "claim" | "forgot">(
     adminClaimed ? "login" : "register"
   );
+  // adminClaimed resolves asynchronously after mount (/api/auth/me), so the
+  // initializer above almost always sees false and lands on Register even
+  // when an admin already exists. Once the claim state resolves, default to
+  // Sign In — unless the user already picked a tab manually.
+  const modeTouchedRef = useRef(false);
+  useEffect(() => {
+    if (adminClaimed && !modeTouchedRef.current) setMode("login");
+  }, [adminClaimed]);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [mobile, setMobile] = useState("");
   const [password, setPassword] = useState("");
+  const [claimPasscode, setClaimPasscode] = useState("");
   const [accountType, setAccountType] = useState<"user" | "advertiser">("user");
   const [companyName, setCompanyName] = useState("");
   const [resetToken, setResetToken] = useState("");
@@ -130,6 +140,8 @@ export function AuthModal() {
                   ? { companyName: companyName.trim() }
                   : {}),
               }
+            : mode === "claim"
+            ? { name, email, mobile, password, passcode: claimPasscode }
             : { name, email, mobile, password }
         ),
       });
@@ -158,6 +170,7 @@ export function AuthModal() {
       setAuthModalOpen(false);
       showToast(`Welcome, ${json.user.name}`);
     } finally {
+      setClaimPasscode("");
       setBusy(false);
     }
   };
@@ -284,6 +297,7 @@ export function AuthModal() {
               <button
                 type="button"
                 onClick={() => {
+                  modeTouchedRef.current = true;
                   setMode("login");
                   setError(null);
                   setInfoMsg(null);
@@ -297,6 +311,7 @@ export function AuthModal() {
               <button
                 type="button"
                 onClick={() => {
+                  modeTouchedRef.current = true;
                   setMode("register");
                   setError(null);
                   setInfoMsg(null);
@@ -311,6 +326,7 @@ export function AuthModal() {
                 <button
                   type="button"
                   onClick={() => {
+                    modeTouchedRef.current = true;
                     setMode("claim");
                     setError(null);
                     setInfoMsg(null);
@@ -341,6 +357,7 @@ export function AuthModal() {
                   <label className="block text-xs font-medium text-[#5f6368] mb-1">Full Name</label>
                   <input
                     type="text"
+                    autoComplete="name"
                     required
                     value={name}
                     onChange={(e) => setName(e.target.value)}
@@ -356,6 +373,7 @@ export function AuthModal() {
                 </label>
                 <input
                   type="email"
+                  autoComplete="username"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -443,6 +461,7 @@ export function AuthModal() {
                   </label>
                   <input
                     type="password"
+                    autoComplete={mode === "login" ? "current-password" : "new-password"}
                     required
                     minLength={6}
                     value={password}
@@ -450,6 +469,25 @@ export function AuthModal() {
                     placeholder="Minimum 6 characters"
                     className="w-full rounded-lg border border-[#E7DFD2] px-3 py-2 text-sm"
                   />
+                </div>
+              )}
+
+              {mode === "claim" && (
+                <div>
+                  <label className="block text-xs font-medium text-[#5f6368] mb-1">
+                    Bootstrap Passcode
+                  </label>
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={claimPasscode}
+                    onChange={(e) => setClaimPasscode(e.target.value)}
+                    placeholder="Operator-issued bootstrap passcode"
+                    className="w-full rounded-lg border border-[#E7DFD2] px-3 py-2 text-sm"
+                  />
+                  <p className="mt-1 text-[11px] text-[#5f6368]">
+                    Required when a bootstrap passcode is configured on the server. It is verified server-side and never stored.
+                  </p>
                 </div>
               )}
 
@@ -763,6 +801,8 @@ export function PremiumMembershipPage() {
   } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
+  const [cancelSubConfirmOpen, setCancelSubConfirmOpen] = useState(false);
+  const [cancelSubConfirmId, setCancelSubConfirmId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user || !token) return;
@@ -883,12 +923,19 @@ export function PremiumMembershipPage() {
     }
   };
 
-  const cancelSubscription = async (subscriptionId: string) => {
+  const cancelSubscription = (subscriptionId: string) => {
     if (!token) return;
-    if (!window.confirm("Cancel your premium subscription? You'll keep access until the current period ends.")) return;
-    setBusy(subscriptionId);
+    setCancelSubConfirmId(subscriptionId);
+    setCancelSubConfirmOpen(true);
+  };
+
+  const handleCancelSubscriptionConfirm = async () => {
+    const id = cancelSubConfirmId;
+    if (id === null) return;
+    setCancelSubConfirmOpen(false);
+    setBusy(id);
     try {
-      const res = await fetch(`/api/admin/subscriptions/${subscriptionId}/cancel`, {
+      const res = await fetch(`/api/admin/subscriptions/${id}/cancel`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ reason: "Reader requested cancellation" }),
@@ -1107,6 +1154,16 @@ export function PremiumMembershipPage() {
           )}
         </div>
       </header>
+      <CmsConfirmDialog
+        open={cancelSubConfirmOpen}
+        onClose={() => setCancelSubConfirmOpen(false)}
+        onConfirm={handleCancelSubscriptionConfirm}
+        title="Cancel Subscription?"
+        description="You'll keep access to premium features until the current billing period ends. This action cannot be undone immediately."
+        confirmLabel="Cancel Subscription"
+        cancelLabel="Keep Subscription"
+        variant="warning"
+      />
     </main>
   );
 }

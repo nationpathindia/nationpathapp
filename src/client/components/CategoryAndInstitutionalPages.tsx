@@ -28,11 +28,13 @@ import { getLocalizedArticleText, useApp } from "../context/AppContext";
 import { applySeoMetadata, buildCategoryJsonLd } from "../utils/seo";
 import { AdBanner } from "./Layout";
 import { DynamicAdSlot, useSectionAds } from "./AdSlotRenderer";
+import { AdsterraDisplayBanner } from "./AdsterraLoader";
 import { ArticleImageFallback, PollWidget } from "./NewsHomePage";
+import { NpSkeleton, NpSkeletonHero } from "./NpSkeleton";
 import type { Article } from "../../shared/types";
 
 export function CategoryPage({ slug, subSlug }: { slug: string; subSlug?: string }) {
-  const { data, navigate, preferredLang } = useApp();
+  const { data, navigate, preferredLang, user } = useApp();
   const catPagePath = subSlug ? `/category/${slug}/${subSlug}` : `/category/${slug}`;
   const { settings: catAdSettings } = useSectionAds("category", {
     categorySlug: slug,
@@ -156,7 +158,8 @@ export function CategoryPage({ slug, subSlug }: { slug: string; subSlug?: string
         lang: preferredLang,
         jsonLd: buildCategoryJsonLd(category, activeSub, slug, baseUrl),
       },
-      data?.seoSettings
+      data?.seoSettings,
+      Boolean(user?.isPro)
     );
   }, [category, activeSub, slug, data?.seoSettings, preferredLang]);
 
@@ -279,13 +282,15 @@ export function CategoryPage({ slug, subSlug }: { slug: string; subSlug?: string
       <DynamicAdSlot code="CAT01" section="category" categorySlug={slug} pagePath={catPagePath} className="hidden md:flex justify-center" />
       <DynamicAdSlot code="CAT-M01" section="category" categorySlug={slug} pagePath={catPagePath} className="md:hidden flex justify-center" />
       <DynamicAdSlot code="CAT02" section="category" categorySlug={slug} pagePath={catPagePath} className="hidden md:flex justify-center" />
+      <AdsterraDisplayBanner unitId="adsterra-banner-728x90" />
+      <AdsterraDisplayBanner unitId="adsterra-banner-320x50" />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-10">
         <section className="lg:col-span-8 space-y-6">
           {loadingPage && pagedArticles === null && articles.length === 0 ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
               {[0, 1, 2, 3].map((idx) => (
-                <div key={idx} className="h-64 rounded-xl bg-[#E7DFD2]/50 animate-pulse" />
+                <NpSkeletonHero key={idx} className="rounded-xl" />
               ))}
             </div>
           ) : articles.length === 0 ? (

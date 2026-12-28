@@ -8,7 +8,60 @@ export type UserRole =
 
 export type SubscriptionTier = "free" | "monthly_199" | "yearly_1999";
 
+export interface SubscriptionPlan {
+  id: string;
+  planCode: SubscriptionTier;
+  name: string;
+  description: string;
+  priceInr: number;
+  billingInterval: "month" | "year";
+  durationDays: number;
+  entitlements: Array<"ad_free" | "all_charts" | "intelligence_reports" | "priority_alerts" | "printable_pdf" | "kids_lab" | "breaking_alerts">;
+  isActive: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SubscriptionCancelRequest {
+  subscriptionId: string;
+  reason?: string;
+  cancelAtPeriodEnd?: boolean;
+}
+
+export interface PaymentTransaction {
+  id: string;
+  userId: string;
+  planCode: SubscriptionTier;
+  amountInr: number;
+  currency: "INR";
+  orderId: string;
+  paymentId: string;
+  signature?: string;
+  status: "pending" | "completed" | "failed" | "refunded" | "cancelled";
+  createdAt: string;
+  updatedAt: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface WebhookEvent {
+  id: string;
+  provider: "razorpay";
+  eventId: string;
+  eventType: string;
+  processed: boolean;
+  processedAt?: string;
+  receivedAt: string;
+  payload?: Record<string, unknown>;
+  error?: string;
+}
+
 export type PostStatus = "pending" | "approved" | "rejected" | "draft" | "archived";
+
+// Content origin (Appendix AQ): "ai" = AI-generated (AI News), "ai_assisted" =
+// human-written with AI assistance, "editorial" = human editorial. Absent on
+// legacy articles: normalizes to "editorial" and is never counted as AI News.
+export type ContentOrigin = "editorial" | "ai" | "ai_assisted";
 
 export type SupportedLanguage = "ne" | "en" | "hi" | "bho" | "new" | "mai";
 
@@ -42,6 +95,10 @@ export interface AuthUser {
   avatar?: string;
   provider?: string;
   createdAt?: string;
+  lastLoginAt?: string;
+  isActive?: boolean;
+  passwordChangedAt?: string;
+  mustChangePassword?: boolean;
   sourcePayload?: Record<string, unknown>;
 }
 
@@ -132,8 +189,16 @@ export interface Article {
   authorName?: string;
   primaryImage?: string;
   primaryImageAlt?: string;
+  primaryImageCaption?: string;
+  primaryImagePosition?: string;
+  imageWatermark?: boolean;
   imageCredit?: string;
   images: string[];
+  // Optional per-gallery-image metadata keyed by image URL (additive;
+  // legacy string-only galleries keep working without it).
+  imageMeta?: Record<string, { caption?: string; alt?: string; credit?: string }>;
+  // Original wire/RSS provenance URL retained for agency/RSS drafts.
+  sourceUrl?: string;
   videoUrl?: string;
   breaking: boolean;
   flash: boolean;
@@ -142,11 +207,17 @@ export interface Article {
   isAstrology: boolean;
   isEditorsPick: boolean;
   isDeleted: boolean;
+  isPremium: boolean;
   homepagePriority: number;
   breakingPriority: number;
   status: PostStatus;
-  publishedAt: string;
+  contentOrigin?: ContentOrigin;
+  deletedAt?: string;
+  publishedAt?: string;
+  dateModified?: string;
   scheduledAt?: string;
+  submittedAt?: string;
+  rejectedAt?: string;
   createdAt: string;
   readingTime: number;
   views: number;
@@ -220,6 +291,14 @@ export interface PollOption {
   percentage?: number;
 }
 
+export interface PollVote {
+  id: string;
+  pollId: string;
+  userId: string;
+  optionId: string;
+  createdAt: string;
+}
+
 export interface Poll {
   id: string;
   legacyMongoId?: string;
@@ -230,6 +309,7 @@ export interface Poll {
   totalVotes: number;
   expiresAt: string;
   options: PollOption[];
+  voters: PollVote[];
   sourcePayload?: Record<string, unknown>;
 }
 
@@ -253,15 +333,27 @@ export interface AdSlot {
   sourcePayload?: Record<string, unknown>;
 }
 
+export type SourceLicense = "CC-BY" | "CC-BY-SA" | "CC-BY-NC" | "CC0" | "Public Domain" | "Custom" | "All Rights Reserved";
+
 export interface NewsSource {
   id: string;
   legacyMongoId?: string;
   name: string;
   rssUrl: string;
   category: string;
+  subcategory?: string;
   region: string;
   priorityWeight: number;
   isActive: boolean;
+  license?: SourceLicense;
+  translationPermission?: boolean;
+  republishingPermission?: boolean;
+  attributionRequired?: boolean;
+  feedAccess?: "public" | "registered" | "restricted";
+  rateLimitPerHour?: number;
+  lastFetchedAt?: string;
+  lastError?: string;
+  lastSyncStatus?: "success" | "error" | "partial";
 }
 
 export interface IngestedFeedItem {
@@ -274,6 +366,19 @@ export interface IngestedFeedItem {
   trendingScore: number;
   status: "pending" | "converted" | "dismissed";
   publishedAt: string;
+  category?: string;
+  subcategory?: string;
+  confidence?: number;
+  language?: string;
+  tags?: string[];
+  urgency?: "breaking" | "major" | "routine" | "feature";
+  rightsChecked?: boolean;
+  license?: SourceLicense;
+  translationAllowed?: boolean;
+  republishingAllowed?: boolean;
+  attributionRequired?: boolean;
+  rightsRejectionReasons?: string[];
+  convertedArticleId?: string;
 }
 
 export interface ElectionParty {
@@ -298,8 +403,24 @@ export interface ElectionResultRow {
   runnerUpName: string;
   runnerUpParty: string;
   margin: number;
+  notaVotes?: number;
   resultStatus: "won" | "leading" | "trailing";
   isManuallyLocked?: boolean;
+  // Extended candidate data sourced from ECI affidavits and public records
+  photoUrl?: string;
+  education?: string;
+  profession?: string;
+  age?: number;
+  gender?: "Male" | "Female" | "Other";
+  assets?: { movable: number; immovable: number; total: number };
+  liabilities?: number;
+  criminalCases?: number;
+  pendingCases?: number;
+  convictedCases?: number;
+  affidavitUrl?: string;
+  biography?: string;
+  dataSource?: "election-results" | "eci-affidavit" | "public-record";
+  lastUpdated?: string;
 }
 
 export type ElectionConstituencyResult = ElectionResultRow;
@@ -315,7 +436,7 @@ export interface ElectionRecord {
   totalSeats: number;
   majorityMark: number;
   turnoutPct: number;
-  status: "live" | "completed" | "upcoming";
+  status: "live" | "completed" | "upcoming" | "announced" | "nomination" | "campaign" | "polling" | "counting" | "postponed" | "rescheduled" | "cancelled";
   dataConfidence?: "official" | "projected";
   automationEnabled: boolean;
   feedUrl?: string;
@@ -330,7 +451,49 @@ export interface ElectionRecord {
     voteSharePct: number;
   }>;
   results: ElectionResultRow[];
+  /** Egress Fix 5: row count supplied by ?summary=1 without transferring results. */
+  resultsCount?: number;
   sourcePayload?: Record<string, unknown>;
+  candidates?: Array<{
+    constituencyCode: string;
+    candidateName: string;
+    partyCode: string;
+    alliance: "NDA" | "INDIA" | "Others";
+    votes: number;
+    voteSharePct: number;
+    resultStatus: "won" | "leading" | "trailing";
+    sourcePayload?: Record<string, unknown>;
+  }>;
+  constituencies?: Array<{
+    constituencyName: string;
+    constituencyCode: string;
+    state: string;
+    reservedCategory: "GEN" | "SC" | "ST";
+    electorateCount?: number;
+    turnoutPct?: number;
+    sourcePayload?: Record<string, unknown>;
+  }>;
+  alliances?: Array<{
+    partyCode: string;
+    alliance: "NDA" | "INDIA" | "Others";
+    effectiveFrom?: string;
+    effectiveTo?: string;
+    sourcePayload?: Record<string, unknown>;
+  }>;
+  schedules?: Array<{
+    phaseName: string;
+    phaseOrder: number;
+    notificationDate?: string;
+    nominationStartDate?: string;
+    nominationEndDate?: string;
+    scrutinyDate?: string;
+    withdrawalDate?: string;
+    pollingDate?: string;
+    countingDate?: string;
+    resultDate?: string;
+    status: "scheduled" | "in_progress" | "completed" | "postponed" | "rescheduled" | "cancelled";
+    sourcePayload?: Record<string, unknown>;
+  }>;
 }
 
 export interface PlanetPosition {
@@ -523,6 +686,8 @@ export interface PosterDesign {
   imageUrl?: string;
   carouselSlides?: PosterCarouselSlide[];
   createdAt: string;
+  category?: string;
+  electionId?: string;
 }
 
 export interface Subcategory {
@@ -559,6 +724,8 @@ export interface AuthorProfile {
   sourcePayload?: Record<string, unknown>;
 }
 
+export type AdvertiserStatus = "pending" | "approved" | "rejected" | "suspended" | "active" | "paused";
+
 export interface AdvertiserRecord {
   id: string;
   legacyMongoId?: string;
@@ -572,11 +739,12 @@ export interface AdvertiserRecord {
   budgetInr: number;
   spentInr?: number;
   activeSlots: number;
-  status: "active" | "paused";
+  status: AdvertiserStatus;
   politicalEligibility?: "none" | "pending" | "verified" | "suspended";
   eciRegistrationNo?: string;
   notes?: string;
   createdAt?: string;
+  updatedAt?: string;
   sourcePayload?: Record<string, unknown>;
 }
 
@@ -663,6 +831,26 @@ export interface MediaAsset {
   storage: "r2" | "supabase" | "local" | "builtin";
   mimeType: string;
   sizeBytes?: number;
+  width?: number;
+  height?: number;
+  caption?: string;
+  description?: string;
+  // Original-master + optimized-derivative relationship. `url` remains the
+  // public delivery URL (the WebP derivative when one was generated);
+  // `originalUrl` is the untouched master object; `derivativeOf` links an
+  // edited derivative back to its source asset.
+  originalUrl?: string;
+  derivativeUrl?: string;
+  derivativeOf?: string;
+  // Content-addressed integrity and storage identity. `contentHash` is the
+  // SHA-256 hex of the original bytes when the server computed it; optional
+  // for legacy/builtin assets. `r2Key` is the object key in the managed R2
+  // bucket when known. `derivativeUrls` preserves every derivative object
+  // while `derivativeUrl` remains the single-derivative compatibility field.
+  contentHash?: string;
+  checksumAlgo?: "sha256" | "md5";
+  r2Key?: string;
+  derivativeUrls?: string[];
   createdAt: string;
   uploadedBy?: string;
 }
@@ -912,7 +1100,8 @@ export type AdCampaignStatus =
   | "completed"
   | "expired"
   | "rejected"
-  | "suspended";
+  | "suspended"
+  | "cancelled";
 
 export type AdApprovalStatus = "pending" | "approved" | "rejected" | "suspended";
 
@@ -948,6 +1137,8 @@ export interface AdPlacementRecord {
   updatedAt: string;
 }
 
+export type AdCreativeStatus = "submitted" | "approved" | "rejected" | "active" | "paused" | "archived";
+
 export interface AdCreativeRecord {
   id: string;
   campaignId: string;
@@ -964,7 +1155,11 @@ export interface AdCreativeRecord {
   destinationUrl: string;
   adsenseSlotId?: string;
   openInNewTab: boolean;
-  status: "active" | "paused";
+  status: AdCreativeStatus;
+  approvalStatus: "pending" | "approved" | "rejected";
+  rejectionReason?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
   impressions: number;
   uniqueImpressions: number;
   clicks: number;
@@ -1075,6 +1270,56 @@ export interface AdSystemSettings {
   isolateAstroCampaigns: boolean;
   adsenseFallbackEnabled?: boolean;
   adsensePublisherId?: string;
+}
+
+export type AdInvoiceStatus = "draft" | "issued" | "paid" | "overdue" | "cancelled" | "refunded";
+
+export type AdInvoiceLineType = "cpc" | "cpm" | "fixed" | "exclusive_sponsorship";
+
+export interface AdInvoiceLineItem {
+  id?: string;
+  lineType: AdInvoiceLineType;
+  description: string;
+  quantity: number;
+  unitPriceInr: number;
+  amountInr: number;
+  campaignId?: string;
+  placementCode?: string;
+  dateFrom?: string;
+  dateTo?: string;
+}
+
+export interface AdInvoiceRecord {
+  id: string;
+  invoiceNumber: string;
+  advertiserId: string;
+  advertiserName: string;
+  status: AdInvoiceStatus;
+  issueDate: string;
+  dueDate?: string;
+  paidAt?: string;
+  subtotalInr: number;
+  taxInr: number;
+  totalInr: number;
+  paidInr: number;
+  balanceInr: number;
+  lineItems: AdInvoiceLineItem[];
+  campaignIds: string[];
+  paymentReference?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdBillingSummary {
+  advertiserId: string;
+  advertiserName: string;
+  totalInvoicedInr: number;
+  totalPaidInr: number;
+  totalBalanceInr: number;
+  pendingInvoices: number;
+  paidInvoices: number;
+  overdueInvoices: number;
 }
 
 export interface AnalyticsDailyPoint {

@@ -582,15 +582,16 @@ export function registerAdvertisingRoutes(app: Express, deps: AdvertisingRouteDe
         ctaLabel: crIn.ctaLabel?.trim() || "Learn More",
         destinationUrl: sanitizeAdUrl(crIn.destinationUrl),
         adsenseSlotId: crIn.adsenseSlotId?.trim(),
-        openInNewTab: true,
-        status: "active",
-        impressions: 0,
-        uniqueImpressions: 0,
-        clicks: 0,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-      store.adCreatives.unshift(createdCreative);
+      openInNewTab: true,
+      status: "submitted",
+      approvalStatus: "pending",
+      impressions: 0,
+      uniqueImpressions: 0,
+      clicks: 0,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    store.adCreatives.unshift(createdCreative);
     }
 
     if (campaign.isExclusive && campaign.sponsorshipScope) {
@@ -872,7 +873,8 @@ export function registerAdvertisingRoutes(app: Express, deps: AdvertisingRouteDe
       destinationUrl: sanitizeAdUrl(parsed.data.destinationUrl),
       adsenseSlotId: parsed.data.adsenseSlotId?.trim(),
       openInNewTab: parsed.data.openInNewTab,
-      status: "active",
+      status: "submitted",
+      approvalStatus: "pending",
       impressions: 0,
       uniqueImpressions: 0,
       clicks: 0,
@@ -933,6 +935,168 @@ export function registerAdvertisingRoutes(app: Express, deps: AdvertisingRouteDe
     store.adCreatives = store.adCreatives.filter((c) => c.id !== req.params.id);
     store.scheduleSupabaseSync();
     res.json({ deleted: true });
+  });
+
+  // --- CREATIVE APPROVAL / REJECTION ---
+  app.post("/api/admin/advertising/creatives/:id/approve", (req, res) => {
+    const staff = requireStaff(req, res);
+    if (!staff) return;
+    const parsed = z
+      .object({
+        action: z.enum(["approve", "reject"]),
+        notes: z.string().max(400).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Invalid creative approval action." });
+
+    const updated = store.approveCreative(
+      req.params.id,
+      parsed.data.action,
+      staff.name,
+      staff.id,
+      parsed.data.notes
+    );
+    if (!updated) return res.status(404).json({ error: "Creative not found." });
+    res.json({ creative: updated });
+  });
+
+  // --- ADVERTISER APPROVAL / SUSPENSION / REACTIVATION ---
+  app.post("/api/admin/advertising/advertisers/:id/approve", (req, res) => {
+    const staff = requireStaff(req, res);
+    if (!staff) return;
+    const parsed = z
+      .object({
+        action: z.enum(["approve", "reject", "suspend", "reactivate"]),
+        notes: z.string().max(400).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Invalid advertiser action." });
+
+    const updated = store.approveAdvertiser(
+      req.params.id,
+      parsed.data.action,
+      staff.name,
+      staff.id,
+      staff.role,
+      parsed.data.notes
+    );
+    if (!updated) return res.status(404).json({ error: "Advertiser not found." });
+    res.json({ advertiser: updated });
+  });
+
+  // --- CAMPAIGN PAUSE / RESUME / CANCEL ---
+  app.post("/api/admin/advertising/campaigns/:id/pause", (req, res) => {
+    const staff = requireStaff(req, res);
+    if (!staff) return;
+    const parsed = z.object({ reason: z.string().max(400).optional() }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Invalid pause payload." });
+    const updated = store.pauseCampaign(req.params.id, staff.name, parsed.data.reason);
+    if (!updated) return res.status(404).json({ error: "Campaign not found." });
+    res.json({ campaign: updated });
+  });
+
+  app.post("/api/admin/advertising/campaigns/:id/resume", (req, res) => {
+    const staff = requireStaff(req, res);
+    if (!staff) return;
+    const updated = store.resumeCampaign(req.params.id, staff.name);
+    if (!updated) return res.status(404).json({ error: "Campaign not found or not in a resumable state." });
+    res.json({ campaign: updated });
+  });
+
+  app.post("/api/admin/advertising/campaigns/:id/cancel", (req, res) => {
+    const staff = requireStaff(req, res);
+    if (!staff) return;
+    const parsed = z.object({ reason: z.string().max(400).optional() }).safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Invalid cancel payload." });
+    const updated = store.cancelCampaign(req.params.id, staff.name, parsed.data.reason);
+    if (!updated) return res.status(404).json({ error: "Campaign not found." });
+    res.json({ campaign: updated });
+  });
+
+  // --- ADVERTISING INVOICES & BILLING ---
+  app.post("/api/admin/advertising/invoices", (req, res) => {
+    const staff = requireStaff(req, res);
+    if (!staff) return;
+    const parsed = z
+      .object({
+        advertiserId: z.string().min(2),
+        dueDate: z.string().optional(),
+        lineItems: z
+          .array(
+            z.object({
+              lineType: z.enum(["cpc", "cpm", "fixed", "exclusive_sponsorship"]),
+              description: z.string().min(2).max(200),
+              quantity: z.number().int().min(1),
+              unitPriceInr: z.number().min(0),
+              amountInr: z.number().min(0),
+              campaignId: z.string().optional(),
+              placementCode: z.string().optional(),
+              dateFrom: z.string().optional(),
+              dateTo: z.string().optional(),
+            })
+          )
+          .min(1),
+        campaignIds: z.array(z.string()).default([]),
+        notes: z.string().max(500).optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Invalid invoice payload." });
+
+    const adv = store.advertisers.find((a) => a.id === parsed.data.advertiserId);
+    if (!adv) return res.status(404).json({ error: "Advertiser not found." });
+
+    const invoice = store.createAdInvoice({
+      advertiserId: parsed.data.advertiserId,
+      advertiserName: adv.companyName,
+      dueDate: parsed.data.dueDate,
+      lineItems: parsed.data.lineItems,
+      campaignIds: parsed.data.campaignIds,
+      notes: parsed.data.notes,
+    });
+    res.status(201).json({ invoice });
+  });
+
+  app.get("/api/admin/advertising/invoices", (req, res) => {
+    const staff = requireStaff(req, res);
+    if (!staff) return;
+    const advertiserId = typeof req.query.advertiserId === "string" ? req.query.advertiserId : undefined;
+    const status = typeof req.query.status === "string" ? req.query.status : undefined;
+    let invoices = [...store.adInvoices];
+    if (advertiserId) invoices = invoices.filter((i) => i.advertiserId === advertiserId);
+    if (status) invoices = invoices.filter((i) => i.status === status);
+    res.json({ invoices: invoices.slice(0, 200) });
+  });
+
+  app.get("/api/admin/advertising/invoices/:id", (req, res) => {
+    const staff = requireStaff(req, res);
+    if (!staff) return;
+    const invoice = store.adInvoices.find((i) => i.id === req.params.id);
+    if (!invoice) return res.status(404).json({ error: "Invoice not found." });
+    res.json({ invoice });
+  });
+
+  app.post("/api/admin/advertising/invoices/:id/payment", (req, res) => {
+    const staff = requireStaff(req, res);
+    if (!staff) return;
+    const parsed = z
+      .object({
+        amountInr: z.number().min(0),
+        paymentReference: z.string().min(2).max(120),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Invalid payment payload." });
+
+    const updated = store.recordAdInvoicePayment(req.params.id, parsed.data.amountInr, parsed.data.paymentReference, staff.name);
+    if (!updated) return res.status(404).json({ error: "Invoice not found." });
+    res.json({ invoice: updated });
+  });
+
+  app.get("/api/admin/advertising/billing/:advertiserId", (req, res) => {
+    const staff = requireStaff(req, res);
+    if (!staff) return;
+    const summary = store.getAdBillingSummary(req.params.advertiserId);
+    if (!summary) return res.status(404).json({ error: "Advertiser not found." });
+    res.json({ summary });
   });
 
   // --- EXCLUSIVE SPONSORSHIPS ---
@@ -1154,7 +1318,8 @@ export function registerAdvertisingRoutes(app: Express, deps: AdvertisingRouteDe
       ctaLabel: parsed.data.ctaLabel?.trim() || "Explore",
       destinationUrl: sanitizeAdUrl(parsed.data.destinationUrl),
       openInNewTab: true,
-      status: "active",
+      status: "submitted",
+      approvalStatus: "pending",
       impressions: 0,
       uniqueImpressions: 0,
       clicks: 0,

@@ -1,3 +1,21 @@
+/* Self-hosted Manrope (variable font, latin subset) — same-origin, no
+   render-blocking Google Fonts round-trip for the primary UI font. */
+@font-face {
+  font-family: "Manrope";
+  src: url("/fonts/manrope-var.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+/* Metric-matched fallback so text does not reflow when Manrope swaps in. */
+@font-face {
+  font-family: "Manrope Fallback";
+  src: local("Arial"), local("Helvetica Neue"), local("Segoe UI");
+  size-adjust: 104%;
+  ascent-override: 93%;
+  descent-override: 25%;
+  line-gap-override: 0%;
+}
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
@@ -9,8 +27,8 @@
 */
 
 :root {
-  --font-heading: "Playfair Display", Georgia, serif;
-  --font-body: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-heading: "Manrope", "Manrope Fallback", "Playfair Display", Georgia, serif;
+  --font-body: "Manrope", "Manrope Fallback", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
   --text-primary: #111111;
@@ -362,19 +380,22 @@ body {
 ====================================================
 */
 :root {
-  --admin-bg: #f8fafc;
+  --admin-bg: #F3FAFB;
   --admin-surface: #ffffff;
-  --admin-border: #e2e8f0;
+  --admin-border: #d7eef2;
   --admin-text: #0f172a;
-  --admin-text-secondary: #475569;
+  --admin-text-secondary: #334155;
   --admin-text-muted: #64748b;
-  --admin-primary: #163c80;
-  --admin-primary-dark: #0f295c;
-  --admin-primary-soft: rgba(22, 60, 128, 0.08);
+  --admin-primary: #13B8C8;
+  --admin-primary-dark: #075765;
+  --admin-primary-soft: rgba(19, 184, 200, 0.12);
+  --admin-sidebar-from: #061B20;
+  --admin-sidebar-mid: #08343B;
+  --admin-sidebar-to: #075765;
   --admin-success: #16a34a;
   --admin-warning: #d97706;
   --admin-danger: #dc2626;
-  --admin-shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.05);
+  --admin-shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06);
 }
 
 .admin-card {

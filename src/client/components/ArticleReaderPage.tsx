@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { mergeFreshArticleViews } from "../../shared/articleView";
 import { AnimatePresence, motion } from "motion/react";
 import {
   ArrowLeft,
@@ -15,10 +16,15 @@ import {
   VolumeX,
 } from "lucide-react";
 import { getLocalizedArticleText, useApp } from "../context/AppContext";
-import { applySeoMetadata, buildArticleJsonLd } from "../utils/seo";
+import { applySeoMetadata, buildArticleJsonLd, safeDate } from "../utils/seo";
 import { trackEvent } from "../utils/ga4";
+import { trackEvent as trackFirstPartyEvent } from "../utils/trackEvent";
+import { EngagedReadTracker } from "../utils/engagedRead";
 import { DynamicAdSlot, useSectionAds } from "./AdSlotRenderer";
+import { MonetagDirectLinkOffer } from "./MonetagDirectLinkOffer";
+import { AdsterraNativeBanner, AdsterraDisplayBanner, AdsterraLabel, isAdsterraExcludedRoute } from "./AdsterraLoader";
 import { ArticleImageFallback } from "./NewsHomePage";
+import { NpSkeleton, NpSkeletonCardImage, NpSkeletonHero, NpSkeletonLine } from "./NpSkeleton";
 import ArticleBackground from "./intelligence/ArticleBackground";
 import ArticleExpertOpinion from "./intelligence/ArticleExpertOpinion";
 import ArticleFactCheck from "./intelligence/ArticleFactCheck";
@@ -38,20 +44,348 @@ import {
   type SupportedLanguage,
 } from "../../shared/types";
 
-function parseHtmlParagraphs(html: string): string[] {
-  const stripped = html
-    .replace(/<\/p>/gi, "\n")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
+type ArticleBlock =
+  | { type: "p" | "h2" | "h3" | "h4" | "blockquote"; html: string }
+  | { type: "ul" | "ol"; items: string[] }
+  | { type: "img"; src: string; alt: string; caption: string };
+
+function stripTags(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
     .trim();
-  return stripped
-    .split(/\n+/)
-    .map((p) => p.trim())
+}
+
+function decodeEntities(text: string): string {
+  return text
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, " ");
+}
+
+function safeImageSrc(src: string): boolean {
+  return /^(https?:\/\/|\/assets\/|\/src\/|data:image\/)/i.test(src.trim());
+}
+
+function parseInline(html: string): React.ReactNode[] {
+  const nodes: React.ReactNode[] = [];
+  const re = /<a\s[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>|<(strong|b)>([\s\S]*?)<\/\3>|<(em|i)>([\s\S]*?)<\/\5>/gi;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+  const pushText = (raw: string) => {
+    const text = decodeEntities(stripTags(raw));
+    if (text) nodes.push(text);
+  };
+  while ((match = re.exec(html)) !== null) {
+    if (match.index > last) pushText(html.slice(last, match.index));
+    if (match[1] !== undefined) {
+      const href = decodeEntities(match[1]).trim();
+      const label = decodeEntities(stripTags(match[2]));
+      if (/^(https?:\/\/|mailto:|\/)/i.test(href)) {
+        nodes.push(
+          <a key={key++} href={href} target={href.startsWith("http") ? "_blank" : undefined} rel="noreferrer" className="text-[#163C80] underline underline-offset-2">
+            {label}
+          </a>
+        );
+      } else if (label) {
+        nodes.push(label);
+      }
+    } else if (match[3] !== undefined) {
+      nodes.push(<strong key={key++}>{decodeEntities(stripTags(match[4]))}</strong>);
+    } else if (match[5] !== undefined) {
+      nodes.push(<em key={key++}>{decodeEntities(stripTags(match[6]))}</em>);
+    }
+    last = re.lastIndex;
+  }
+  if (last < html.length) pushText(html.slice(last));
+  return nodes;
+}
+
+function parseHtmlBlocks(html: string): ArticleBlock[] {
+  let s = String(html || "")
+    .replace(/<(script|style|iframe|object|embed)[\s\S]*?(?:<\/\1>|\/>)/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "");
+  s = s.replace(/<figure[^>]*>([\s\S]*?)<\/figure>/gi, (_m, inner: string) => {
+    const imgTag = inner.match(/<img([^>]*)>/i)?.[1] || "";
+    const src = imgTag.match(/\bsrc=["']([^"']+)["']/i)?.[1] || "";
+    const alt = imgTag.match(/\balt=["']([^"']*)["']/i)?.[1] || "";
+    const cap = inner.match(/<figcaption[^>]*>([\s\S]*?)<\/figcaption>/i)?.[1] || "";
+    if (!src) return "";
+    return `\n[[IMG:${encodeURIComponent(src)}|${encodeURIComponent(decodeEntities(stripTags(alt)))}|${encodeURIComponent(decodeEntities(stripTags(cap)))}]]\n`;
+  });
+  s = s.replace(/<img([^>]*)>/gi, (_m, attrs: string) => {
+    const src = attrs.match(/\bsrc=["']([^"']+)["']/i)?.[1] || "";
+    const alt = attrs.match(/\balt=["']([^"']*)["']/i)?.[1] || "";
+    if (!src) return "";
+    return `\n[[IMG:${encodeURIComponent(src)}|${encodeURIComponent(decodeEntities(stripTags(alt)))}|]]\n`;
+  });
+  s = s
+    .replace(/<h([234])[^>]*>/gi, "\n[[H$1]]")
+    .replace(/<\/h[234]>/gi, "\n")
+    .replace(/<blockquote[^>]*>/gi, "\n[[BQ]]")
+    .replace(/<\/blockquote>/gi, "\n[[/BQ]]\n")
+    .replace(/<ul[^>]*>/gi, "\n[[UL]]")
+    .replace(/<ol[^>]*>/gi, "\n[[OL]]")
+    .replace(/<\/ul>/gi, "\n[[/UL]]\n")
+    .replace(/<\/ol>/gi, "\n[[/OL]]\n")
+    .replace(/<li[^>]*>/gi, "\n[[LI]]")
+    .replace(/<\/li>/gi, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div)>/gi, "\n")
+    .replace(/<p[^>]*>/gi, "\n");
+
+  const blocks: ArticleBlock[] = [];
+  let listType: "ul" | "ol" | null = null;
+  let listItems: string[] = [];
+  let quoteBuffer: string[] = [];
+  let inQuote = false;
+  const flushList = () => {
+    if (listType && listItems.length) blocks.push({ type: listType, items: listItems });
+    listType = null;
+    listItems = [];
+  };
+  const flushQuote = () => {
+    const text = quoteBuffer.join(" ").trim();
+    if (text) blocks.push({ type: "blockquote", html: text });
+    quoteBuffer = [];
+  };
+  for (const rawLine of s.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const imgMatch = line.match(/^\[\[IMG:([^|]*)\|([^|]*)\|([^\]]*)\]\]$/);
+    if (imgMatch) {
+      flushList();
+      flushQuote();
+      blocks.push({
+        type: "img",
+        src: decodeURIComponent(imgMatch[1]),
+        alt: decodeURIComponent(imgMatch[2] || ""),
+        caption: decodeURIComponent(imgMatch[3] || ""),
+      });
+      continue;
+    }
+    if (line === "[[UL]]" || line === "[[OL]]") {
+      flushList();
+      flushQuote();
+      listType = line === "[[UL]]" ? "ul" : "ol";
+      continue;
+    }
+    if (line === "[[/UL]]" || line === "[[/OL]]") {
+      flushList();
+      continue;
+    }
+    if (line.startsWith("[[BQ]]")) {
+      flushList();
+      inQuote = true;
+      const rest = line.slice("[[BQ]]".length).trim();
+      if (rest) quoteBuffer.push(rest);
+      continue;
+    }
+    if (line === "[[/BQ]]") {
+      flushQuote();
+      inQuote = false;
+      continue;
+    }
+    const headingMatch = line.match(/^\[\[H([234])\]\]([\s\S]*)$/);
+    if (headingMatch) {
+      flushList();
+      flushQuote();
+      const text = headingMatch[2].trim();
+      if (text) blocks.push({ type: `h${headingMatch[1]}` as "h2" | "h3" | "h4", html: text });
+      continue;
+    }
+    const liMatch = line.match(/^\[\[LI\]\]([\s\S]*)$/);
+    if (liMatch) {
+      flushQuote();
+      if (!listType) listType = "ul";
+      const text = liMatch[1].trim();
+      if (text) listItems.push(text);
+      continue;
+    }
+    if (inQuote) {
+      quoteBuffer.push(line);
+      continue;
+    }
+    flushList();
+    if (stripTags(line)) blocks.push({ type: "p", html: line });
+  }
+  flushList();
+  flushQuote();
+  return blocks;
+}
+
+function parseHtmlParagraphs(html: string): string[] {
+  return parseHtmlBlocks(html)
+    .filter((b) => b.type === "p")
+    .map((b) => decodeEntities(stripTags((b as { html: string }).html)))
     .filter(Boolean);
 }
 
+function ArticleGallery({ article }: { article: Article }) {
+  const rawImages = Array.isArray(article.images) ? article.images : [];
+  const images = rawImages.filter((src, i) => src && safeImageSrc(src) && rawImages.indexOf(src) === i);
+  const [mode, setMode] = useState<"carousel" | "grid">("carousel");
+  const [index, setIndex] = useState(0);
+  const [reducedMotion, setReducedMotion] = useState(false);
+  const touchStartX = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    setReducedMotion(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+
+  const goTo = useCallback((next: number) => {
+    setIndex(((next % images.length) + images.length) % images.length);
+  }, [images.length]);
+  const next = useCallback(() => goTo(index + 1), [goTo, index]);
+  const prev = useCallback(() => goTo(index - 1), [goTo, index]);
+
+  if (!images.length) return null;
+  const activeSrc = images[Math.min(index, images.length - 1)];
+  const meta = article.imageMeta?.[activeSrc] || {};
+  const isPrimary = activeSrc === article.primaryImage;
+  const activeAlt = meta.alt || (isPrimary ? article.primaryImageAlt : "") || `${article.title} — photo ${Math.min(index, images.length - 1) + 1}`;
+  const activeCaption = meta.caption || (isPrimary ? article.primaryImageCaption : "") || "";
+  const activeCredit = meta.credit || (isPrimary ? article.imageCredit : "") || "";
+
+  return (
+    <section
+      aria-label="Photo gallery"
+      aria-roledescription="carousel"
+      className="space-y-3"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (mode !== "carousel") return;
+        if (e.key === "ArrowRight") { e.preventDefault(); next(); }
+        else if (e.key === "ArrowLeft") { e.preventDefault(); prev(); }
+        else if (e.key === "Home") { e.preventDefault(); goTo(0); }
+        else if (e.key === "End") { e.preventDefault(); goTo(images.length - 1); }
+      }}
+      onTouchStart={(e) => { touchStartX.current = e.touches[0]?.clientX ?? null; }}
+      onTouchEnd={(e) => {
+        if (touchStartX.current === null || mode !== "carousel") return;
+        const dx = (e.changedTouches[0]?.clientX ?? touchStartX.current) - touchStartX.current;
+        touchStartX.current = null;
+        if (dx <= -40) next();
+        else if (dx >= 40) prev();
+      }}
+    >
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#5f6368]">Photo gallery ({images.length})</h2>
+        <div className="inline-flex rounded-full border border-[#E7DFD2] bg-white p-0.5" role="tablist" aria-label="Gallery view">
+          {(["carousel", "grid"] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              role="tab"
+              aria-selected={mode === m}
+              onClick={() => setMode(m)}
+              className={`px-3 py-1 rounded-full text-[11px] font-bold capitalize ${mode === m ? "bg-[#163C80] text-white" : "text-slate-600 hover:text-[#163C80]"}`}
+            >
+              {m}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {mode === "carousel" ? (
+        <>
+          <div className="relative overflow-hidden rounded-2xl border border-[#E7DFD2] bg-[#111111]">
+            <div className="aspect-[3/2] md:aspect-video w-full">
+              {reducedMotion ? (
+                <img src={activeSrc} alt={activeAlt} className="w-full h-full object-cover" loading="lazy" />
+              ) : (
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.img
+                    key={activeSrc}
+                    src={activeSrc}
+                    alt={activeAlt}
+                    className="w-full h-full object-cover"
+                    loading="lazy"
+                    initial={{ opacity: 0 }}
+                    animate={{ opacity: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.35, ease: "easeOut" }}
+                  />
+                </AnimatePresence>
+              )}
+            </div>
+            {images.length > 1 && (
+              <>
+                <button type="button" onClick={prev} aria-label="Previous photo" className="absolute left-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-black/55 text-white backdrop-blur flex items-center justify-center hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white">
+                  <ArrowLeft size={18} />
+                </button>
+                <button type="button" onClick={next} aria-label="Next photo" className="absolute right-3 top-1/2 -translate-y-1/2 w-10 h-10 rounded-full bg-black/55 text-white backdrop-blur flex items-center justify-center hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white">
+                  <ArrowRight size={18} />
+                </button>
+                <span className="absolute bottom-3 right-3 px-2.5 py-1 rounded-full bg-black/55 text-white text-[11px] font-bold backdrop-blur" aria-hidden="true">
+                  {Math.min(index, images.length - 1) + 1} / {images.length}
+                </span>
+              </>
+            )}
+          </div>
+          <p className="text-xs text-slate-600" aria-live="polite">
+            {activeCaption && <span className="italic">{activeCaption}</span>}
+            {activeCaption && activeCredit ? " · " : ""}
+            {activeCredit && <span>Photo: {activeCredit}</span>}
+            <span className="sr-only">Photo {Math.min(index, images.length - 1) + 1} of {images.length}: {activeAlt}</span>
+          </p>
+          {images.length > 1 && (
+            <div className="flex gap-2 overflow-x-auto pb-1" aria-label="Gallery thumbnails">
+              {images.map((src, i) => (
+                <button
+                  key={`${src}-${i}`}
+                  type="button"
+                  onClick={() => goTo(i)}
+                  aria-label={`Show photo ${i + 1}`}
+                  aria-current={i === index}
+                  className={`shrink-0 w-20 h-14 rounded-lg overflow-hidden border-2 ${i === index ? "border-[#163C80]" : "border-transparent opacity-70 hover:opacity-100"}`}
+                >
+                  <img src={src} alt="" className="w-full h-full object-cover" loading="lazy" />
+                </button>
+              ))}
+            </div>
+          )}
+        </>
+      ) : (
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+          {images.map((src, i) => {
+            const m = article.imageMeta?.[src] || {};
+            const primary = src === article.primaryImage;
+            const alt = m.alt || (primary ? article.primaryImageAlt : "") || `${article.title} — photo ${i + 1}`;
+            return (
+              <button
+                key={`${src}-${i}`}
+                type="button"
+                onClick={() => { setIndex(i); setMode("carousel"); }}
+                className="text-left rounded-xl overflow-hidden border border-[#E7DFD2] bg-white hover:border-[#163C80] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#163C80]"
+                aria-label={`View photo ${i + 1} in carousel: ${alt}`}
+              >
+                <span className="block aspect-[4/3]"><img src={src} alt={alt} className="w-full h-full object-cover" loading="lazy" /></span>
+                {(m.caption || (primary ? article.primaryImageCaption : "")) && (
+                  <span className="block px-2.5 py-2 text-[11px] text-slate-600 italic">{m.caption || (primary ? article.primaryImageCaption : "")}</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function ArticleReaderPage({ slug }: { slug: string }) {
-  const { data, navigate, showToast, token, user, setAuthModalOpen, preferredLang, setSearchQuery } =
+  const { data, navigate, showToast, token, user, route, setAuthModalOpen, preferredLang, setSearchQuery } =
     useApp();
   const [article, setArticle] = useState<Article | null>(
     () => data?.articles.find((a) => a.slug === slug) || null
@@ -86,11 +420,21 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
     }
   }, [user]);
 
+  // Egress Fix 4: fetch once per (slug, preview-eligibility). Previously the
+  // effect depended on [slug, token, user], so AppContext resolving the
+  // user after mount re-ran it — a second full article fetch AND a second
+  // server view-counter increment for the same human view. Token is
+  // initialised synchronously from localStorage (AppContext), so reading it
+  // at fetch time is safe; the effect now re-runs only when slug changes or
+  // staff-preview eligibility flips (staff gain/loss of preview still
+  // refetches correctly, regular login/logout does not refetch).
+  const isStaffPreviewRole = Boolean(
+    user && ["superadmin", "admin", "editor", "reporter"].includes(user.role)
+  );
   useEffect(() => {
     let cancelled = false;
     setNotFound(false);
-    const previewQuery =
-      user && ["superadmin", "admin", "editor", "reporter"].includes(user.role) ? "?preview=1" : "";
+    const previewQuery = isStaffPreviewRole ? "?preview=1" : "";
     fetch(`/api/news/articles/${slug}${previewQuery}`, {
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     })
@@ -106,23 +450,31 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
       })
       .then((json) => {
         if (!cancelled && json?.article) {
-          setArticle(json.article);
-          trackEvent("article_view", {
-            article_id: json.article.id,
-            category: json.article.category?.slug || "",
-            language: json.article.language || "",
-          });
+          setArticle(mergeFreshArticleViews(json.article, typeof json.views === "number" ? json.views : json.article.views));
+          if (!previewQuery) {
+            trackEvent("article_view", {
+              article_id: json.article.id,
+              category: json.article.category?.slug || "",
+              language: json.article.language || "",
+            });
+          }
         }
       })
       .catch(() => {});
 
     return () => {
       cancelled = true;
+    };
+  }, [slug, isStaffPreviewRole]);
+
+  // Speech teardown is tied to navigation (slug change), not auth changes.
+  useEffect(() => {
+    return () => {
       if ("speechSynthesis" in window) {
         window.speechSynthesis.cancel();
       }
     };
-  }, [slug, token, user]);
+  }, [slug]);
 
   useEffect(() => {
     if (!article?.id) return;
@@ -133,6 +485,50 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
       })
       .catch(() => {});
   }, [article?.id]);
+
+  // Engaged Reads (AW Stage 5): separate first-party metric, never derived
+  // from the page view. Qualifies only after >=30s of ACTIVE (visible-tab)
+  // reading time AND >=50% maximum page scroll; fires at most once per
+  // article mount (fresh tracker per slug/route change). See engagedRead.ts.
+  useEffect(() => {
+    if (!article?.slug) return;
+    const tracker = new EngagedReadTracker();
+    let disposed = false;
+    const scrollPctNow = () => {
+      const doc = document.documentElement;
+      const total = doc.scrollHeight;
+      if (!total) return 0;
+      return Math.min(100, Math.max(0, ((window.scrollY + window.innerHeight) / total) * 100));
+    };
+    const check = () => {
+      if (disposed) return;
+      const q = tracker.advance(Date.now(), document.visibilityState === "visible");
+      if (q) {
+        trackFirstPartyEvent("engaged_read", "articles", {
+          entityType: "article",
+          entityId: article.slug,
+          properties: {
+            active_seconds: q.activeSeconds,
+            scroll_pct: q.scrollPct,
+            min_active_seconds: 30,
+            min_scroll_pct: 50,
+          },
+        });
+      }
+    };
+    const onScroll = () => {
+      tracker.recordScroll(scrollPctNow());
+      check();
+    };
+    const timer = setInterval(check, 500);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+      window.removeEventListener("scroll", onScroll);
+    };
+  }, [article?.slug]);
 
   useEffect(() => {
     if (!token || !article) return;
@@ -156,17 +552,20 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
         description: article.seoDescription || loc.excerpt,
         keywords:
           article.seoKeywords && article.seoKeywords.length > 0
-            ? article.seoKeywords
-            : article.tags || [],
+? article.seoKeywords
+             : Array.isArray(article.tags) ? article.tags : [],
         canonicalPath: `/news/${article.category?.slug || "india"}/${article.slug}`,
         canonicalUrl: article.canonicalUrl || undefined,
         ogType: "article",
         ogImage: article.primaryImage,
         publishedTime: article.publishedAt,
-        modifiedTime: article.publishedAt,
+        modifiedTime: article.dateModified || article.publishedAt,
         authorName: article.authorName,
         section: article.category?.name,
-        noIndex: article.noIndex,
+        noIndex:
+          article.noIndex ||
+          (typeof window !== "undefined" &&
+            new URLSearchParams(window.location.search).get("preview") === "1"),
         lang: loc.resolvedLang,
         jsonLd: buildArticleJsonLd(article, baseUrl),
       },
@@ -176,29 +575,58 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
   }, [article, data?.seoSettings, lang, user?.isPro]);
 
   if (!article) {
+    if (notFound) {
+      return (
+        <main className="news-container py-16 text-center space-y-4">
+          <h1 className="news-headline text-3xl">
+            {notFound ? "Article Not Found or Unpublished" : "Loading Dispatch..."}
+          </h1>
+          <button
+            type="button"
+            onClick={() => navigate("/")}
+            className="px-5 py-2.5 rounded-lg bg-[#163C80] text-white text-sm font-semibold"
+          >
+            Return to Front Page
+          </button>
+        </main>
+      );
+    }
     return (
-      <main className="news-container py-16 text-center space-y-4">
-        <h1 className="news-headline text-3xl">
-          {notFound ? "Article Not Found or Unpublished" : "Loading Dispatch..."}
-        </h1>
-        <button
-          type="button"
-          onClick={() => navigate("/")}
-          className="px-5 py-2.5 rounded-lg bg-[#163C80] text-white text-sm font-semibold"
-        >
-          Return to Front Page
-        </button>
+      <main className="news-container py-8 space-y-10">
+        <div className="space-y-4">
+          <NpSkeletonLine width="60%" className="h-6" />
+          <NpSkeletonLine width="80%" className="h-4 mt-3" />
+          <NpSkeletonLine width="45%" className="h-4 mt-2" />
+        </div>
+        <NpSkeletonHero className="rounded-2xl min-h-[440px] lg:min-h-[520px]" />
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
+          <div className="lg:col-span-8 space-y-8 min-w-0">
+            <NpSkeleton className="h-32 rounded-xl" />
+            <NpSkeleton className="h-24 rounded-xl" />
+            <NpSkeleton className="h-24 rounded-xl" />
+            <NpSkeleton className="h-24 rounded-xl" />
+          </div>
+          <div className="lg:col-span-4 space-y-6">
+            <NpSkeletonCardImage className="rounded-xl" />
+            <NpSkeleton className="h-20 rounded-xl" />
+            <NpSkeleton className="h-16 rounded-xl" />
+          </div>
+        </div>
       </main>
     );
   }
 
   const localized = getLocalizedArticleText(article, lang);
+  const isPreviewMode =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("preview") === "1" &&
+    Boolean(user && ["superadmin", "admin", "editor", "reporter"].includes(user.role));
   const activeTitle = localized.title;
   const activeExcerpt = localized.excerpt;
   const activeContent = localized.content;
   const activeShortBrief = localized.shortBrief;
   const activeWhy = localized.whyItMatters;
-  const paragraphs = parseHtmlParagraphs(activeContent);
+  const paragraphs = parseHtmlBlocks(activeContent);
   const primaryLang = article.language || "en";
   const factCheckVerdictBadge = Array.isArray(article.factCheck)
     ? article.factCheck[0]?.verdict || article.factCheck[0]?.status
@@ -237,10 +665,20 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
     utter.lang = langMeta?.speechLang || "en-IN";
     utter.rate = 0.98;
     utter.onend = () => setSpeaking(false);
-    utter.onerror = () => setSpeaking(false);
+    utter.onerror = (event) => {
+      setSpeaking(false);
+      if (event.error !== "canceled" && event.error !== "interrupted") {
+        showToast("Audio playback failed. Try clicking the button again.");
+      }
+    };
     window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(utter);
-    setSpeaking(true);
+    try {
+      window.speechSynthesis.speak(utter);
+      setSpeaking(true);
+    } catch (e) {
+      setSpeaking(false);
+      showToast("Audio playback is not available in this browser.");
+    }
   };
 
   const shareArticle = () => {
@@ -308,6 +746,20 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
 
   return (
     <main className="news-container py-8 space-y-10">
+      {isPreviewMode && (
+        <div
+          role="status"
+          className="rounded-xl border-2 border-amber-500 bg-amber-50 px-4 py-3 text-amber-900 shadow-sm"
+        >
+          <p className="text-sm font-extrabold uppercase tracking-wider">Preview — Staff Only</p>
+          <p className="text-xs mt-1">
+            You are previewing this article exactly as saved (current status:{" "}
+            <span className="font-bold uppercase">{article.status}</span>
+            {article.isDeleted ? ", in Trash" : ""}). This page is not published, is not linked from the
+            public site, and preview views are not counted in article views or analytics.
+          </p>
+        </div>
+      )}
       <ArticleReadingProgress />
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E7DFD2] pb-4">
         <button
@@ -463,7 +915,7 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
             <span>{article.authorName || "NationPath Editorial Desk"}</span>
             <span aria-hidden="true">·</span>
             <span>
-              {new Date(article.publishedAt).toLocaleDateString("en-IN", {
+              {safeDate(article.publishedAt)?.toLocaleDateString("en-IN", {
                 day: "numeric",
                 month: "short",
                 year: "numeric",
@@ -521,53 +973,9 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
                   <ShieldCheck size={13} className="text-[#15803D]" />
                 </div>
                 <p className="text-[11px] text-[#5f6368]">
-                  Published {new Date(article.publishedAt).toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}
+                  Published {safeDate(article.publishedAt)?.toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}
                 </p>
               </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold">
-              <span className="text-[11px] uppercase tracking-wider text-[#8b8f97] mr-1">Share:</span>
-              <a
-                href={`https://wa.me/?text=${encodeURIComponent(`${activeTitle} — ${typeof window !== "undefined" ? window.location.href : ""}`)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-2.5 py-1.5 rounded-lg bg-[#25D366]/12 text-[#15803D] hover:bg-[#25D366]/20 transition"
-              >
-                WhatsApp
-              </a>
-              <a
-                href={`https://twitter.com/intent/tweet?text=${encodeURIComponent(activeTitle)}&url=${encodeURIComponent(typeof window !== "undefined" ? window.location.href : "")}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-2.5 py-1.5 rounded-lg bg-[#111111]/8 text-[#111111] hover:bg-[#111111]/15 transition"
-              >
-                X / Twitter
-              </a>
-              <a
-                href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(typeof window !== "undefined" ? window.location.href : "")}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-2.5 py-1.5 rounded-lg bg-[#1877F2]/10 text-[#163C80] hover:bg-[#1877F2]/20 transition"
-              >
-                Facebook
-              </a>
-              <a
-                href={`https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(typeof window !== "undefined" ? window.location.href : "")}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-2.5 py-1.5 rounded-lg bg-[#0A66C2]/10 text-[#0A66C2] hover:bg-[#0A66C2]/20 transition"
-              >
-                LinkedIn
-              </a>
-              <a
-                href={`https://t.me/share/url?url=${encodeURIComponent(typeof window !== "undefined" ? window.location.href : "")}&text=${encodeURIComponent(activeTitle)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-2.5 py-1.5 rounded-lg bg-[#0088cc]/10 text-[#0077b5] hover:bg-[#0088cc]/20 transition"
-              >
-                Telegram
-              </a>
             </div>
           </div>
         </header>
@@ -592,9 +1000,15 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
               src={article.primaryImage}
               alt={article.primaryImageAlt || activeTitle}
               categoryName={article.category?.name}
+              style={{ objectPosition: article.primaryImagePosition || undefined }}
               className="w-full h-full object-cover"
             />
           </div>
+          {article.imageWatermark && (
+            <span className="absolute top-4 right-4 px-2.5 py-1 rounded bg-black/55 text-white text-[11px] font-bold tracking-widest uppercase backdrop-blur-sm">
+              NationPath
+            </span>
+          )}
           <div className="absolute inset-0 bg-gradient-to-t from-[#0B1220]/90 via-[#0B1220]/40 to-transparent" />
           <div className="absolute bottom-0 left-0 p-5 sm:p-7 w-full">
             <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-white/25 bg-[#0B1220]/50 backdrop-blur-sm text-[10px] font-extrabold uppercase tracking-wider text-white">
@@ -608,6 +1022,14 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
           </div>
         </motion.div>
 
+        {(article.primaryImageCaption || article.imageCredit) && (
+          <p className="-mt-6 text-xs text-slate-600 italic">
+            {article.primaryImageCaption}
+            {article.primaryImageCaption && article.imageCredit ? " · " : ""}
+            {article.imageCredit && <span>Photo: {article.imageCredit}</span>}
+          </p>
+        )}
+
         {/* OPENING INTELLIGENCE — immediately after the introduction, before the body */}
         <ArticleShortBrief brief={activeShortBrief} verdictBadge={factCheckVerdictBadge} />
         <ArticleBackground background={article.background} />
@@ -620,56 +1042,113 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
             fontScale === "sm" ? "text-[15.5px]" : fontScale === "lg" ? "text-[19.5px]" : "text-[17px]"
           }`}
         >
-          {paragraphs.map((para, idx) => {
-            const firstAfter = Math.max(1, adSettings.articleParagraphFirstAdAfter || 2);
-            const secondAfter = Math.max(firstAfter + 2, adSettings.articleParagraphSecondAdAfter || 6);
-            const isFirstSlot = idx + 1 === firstAfter && paragraphs.length > firstAfter;
-            const isSecondSlot = idx + 1 === secondAfter && paragraphs.length > secondAfter;
-            const catSlug = article.category?.slug;
-            const pPath = `/news/${catSlug || "india"}/${slug}`;
-
+          {(() => {
+            const isPro = Boolean(user?.isPro);
+            const cleanRoute = route.split("?")[0].replace(/\/+$/, "") || "/";
+            const isAdsterraEligible = !isAdsterraExcludedRoute(cleanRoute) && !isPro;
             return (
-              <React.Fragment key={idx}>
-                <p
-                  className={
-                    idx === 0
-                      ? "first-letter:text-5xl first-letter:font-serif first-letter:font-bold first-letter:leading-[0.85] first-letter:pt-1 first-letter:mr-2.5 first-letter:float-left first-letter:text-[#163C80]"
-                      : ""
-                  }
-                >
-                  {para}
-                </p>
-                {isFirstSlot && (
-                  <>
-                    <DynamicAdSlot
-                      code="N03"
-                      section="article"
-                      categorySlug={catSlug}
-                      pagePath={pPath}
-                      className="my-6 hidden md:flex justify-center"
-                    />
-                    <DynamicAdSlot
-                      code="N-M02"
-                      section="article"
-                      categorySlug={catSlug}
-                      pagePath={pPath}
-                      className="my-6 md:hidden flex justify-center"
-                    />
-                  </>
-                )}
-                {isSecondSlot && (
-                  <DynamicAdSlot
-                    code="N04"
-                    section="article"
-                    categorySlug={catSlug}
-                    pagePath={pPath}
-                    className="my-6 hidden md:flex justify-center"
-                  />
-                )}
-              </React.Fragment>
+              <>
+                {paragraphs.map((block, idx) => {
+                  const firstAfter = Math.max(1, adSettings.articleParagraphFirstAdAfter || 2);
+                  const secondAfter = Math.max(firstAfter + 2, adSettings.articleParagraphSecondAdAfter || 6);
+                  const isFirstSlot = idx + 1 === firstAfter && paragraphs.length > firstAfter;
+                  const isSecondSlot = idx + 1 === secondAfter && paragraphs.length > secondAfter;
+                  const isNativeBannerSlot =
+                    isAdsterraEligible && block.type === "p" && idx + 1 === 3 && paragraphs.length >= 5;
+                  const catSlug = article.category?.slug;
+                  const pPath = `/news/${catSlug || "india"}/${slug}`;
+
+                  return (
+                    <React.Fragment key={idx}>
+                      {block.type === "p" && (
+                        <p
+                          className={
+                            idx === 0
+                              ? "first-letter:text-5xl first-letter:font-serif first-letter:font-bold first-letter:leading-[0.85] first-letter:pt-1 first-letter:mr-2.5 first-letter:float-left first-letter:text-[#163C80]"
+                              : ""
+                          }
+                        >
+                          {parseInline(block.html)}
+                        </p>
+                      )}
+                      {block.type === "h2" && (
+                        <h2 className="text-[26px] font-bold leading-snug text-[#163C80] pt-4">{parseInline(block.html)}</h2>
+                      )}
+                      {block.type === "h3" && (
+                        <h3 className="text-[21px] font-bold leading-snug text-[#1C1917] pt-3">{parseInline(block.html)}</h3>
+                      )}
+                      {block.type === "h4" && (
+                        <h4 className="text-[18px] font-bold leading-snug text-[#1C1917] pt-2">{parseInline(block.html)}</h4>
+                      )}
+                      {block.type === "blockquote" && (
+                        <blockquote className="border-l-4 border-[#EA661B] pl-4 italic text-[#44403C]">{parseInline(block.html)}</blockquote>
+                      )}
+                      {block.type === "ul" && (
+                        <ul className="list-disc pl-6 space-y-2">
+                          {block.items.map((item, liIdx) => (
+                            <li key={liIdx}>{parseInline(item)}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {block.type === "ol" && (
+                        <ol className="list-decimal pl-6 space-y-2">
+                          {block.items.map((item, liIdx) => (
+                            <li key={liIdx}>{parseInline(item)}</li>
+                          ))}
+                        </ol>
+                      )}
+                      {block.type === "img" &&
+                        (safeImageSrc(block.src) ? (
+                          <figure>
+                            <img src={block.src} alt={block.alt} loading="lazy" className="w-full rounded-xl" />
+                            {block.caption && <figcaption className="mt-2 text-sm text-slate-500 italic">{block.caption}</figcaption>}
+                          </figure>
+                        ) : block.alt ? (
+                          <p className="text-sm italic text-slate-500">{block.alt}</p>
+                        ) : null)}
+                      {isFirstSlot && (
+                        <>
+                          <DynamicAdSlot
+                            code="N03"
+                            section="article"
+                            categorySlug={catSlug}
+                            pagePath={pPath}
+                            className="my-6 hidden md:flex justify-center"
+                          />
+                          <DynamicAdSlot
+                            code="N-M02"
+                            section="article"
+                            categorySlug={catSlug}
+                            pagePath={pPath}
+                            className="my-6 md:hidden flex justify-center"
+                          />
+                        </>
+                      )}
+                      {isSecondSlot && (
+                        <DynamicAdSlot
+                          code="N04"
+                          section="article"
+                          categorySlug={catSlug}
+                          pagePath={pPath}
+                          className="my-6 hidden md:flex justify-center"
+                        />
+                      )}
+                      {isNativeBannerSlot && (
+                        <>
+                          <AdsterraLabel />
+                          <AdsterraNativeBanner />
+                        </>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </>
             );
-          })}
+          })()}
         </div>
+
+        {/* PHOTO GALLERY — carousel/grid over the article's gallery images */}
+        <ArticleGallery article={article} />
 
         {/* N05 ARTICLE END / N-M03 MOBILE END */}
         <DynamicAdSlot
@@ -703,12 +1182,12 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
         <ArticleFaq items={article.faqItems || []} />
 
         {/* TOPIC TAGS */}
-        {article.tags && article.tags.length > 0 && (
+        {Array.isArray(article.tags) && article.tags.length > 0 && (
           <section className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E7DFD2]">
             <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#5f6368] mr-1">
               Filed Under:
             </span>
-            {article.tags.map((tag) => (
+            {Array.isArray(article.tags) && article.tags.map((tag) => (
               <button
                 key={tag}
                 type="button"
@@ -886,10 +1365,14 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
             Request Factual Correction / Grievance Desk →
           </button>
         </section>
+
+        <MonetagDirectLinkOffer />
+        <AdsterraDisplayBanner unitId="adsterra-banner-320x50" />
       </article>
 
       {/* ARTICLE SIDEBAR (N06 HALF PAGE + RELATED WITH THUMBNAILS + TRENDING + N07) */}
       <aside className="lg:col-span-4 space-y-6 lg:sticky lg:top-20">
+        <AdsterraDisplayBanner unitId="adsterra-banner-300x250" />
         <DynamicAdSlot
           code="N07"
           section="article"

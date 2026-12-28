@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { trackEvent } from "../utils/ga4";
 import type {
   AdSlot,
@@ -14,6 +14,23 @@ import type {
   SupportedLanguage,
   TopicItem,
 } from "../../shared/types";
+
+// Suppress unhandled NotAllowedError rejections from autoplay() calls
+// issued by third-party ad/embedded media players. Browsers block autoplay
+// without user interaction; these rejections are expected and harmless.
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("unhandledrejection", (event: any) => {
+    const reason = event?.reason;
+    if (!reason) return;
+    const msg = String(reason?.message || reason?.name || "");
+    const isAutoplay =
+      reason.name === "NotAllowedError" ||
+      /autoplay|play\(\)|playback/i.test(msg);
+    if (isAutoplay) {
+      event.preventDefault();
+    }
+  });
+}
 
 export interface LocalizedArticleText {
   title: string;
@@ -84,6 +101,7 @@ interface BootstrapData {
   topics?: TopicItem[];
   magazines?: MagazineIssue[];
   seoSettings?: SeoSettings;
+  adminClaimed?: boolean;
 }
 
 interface AppContextValue {
@@ -98,6 +116,7 @@ interface AppContextValue {
   data: BootstrapData | null;
   loading: boolean;
   refreshData: () => Promise<void>;
+  bootstrapError: string | null;
   activeStoryIndex: number | null;
   openStory: (index: number) => void;
   closeStory: () => void;
@@ -130,8 +149,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try { return localStorage.getItem("np_token"); } catch { return null; }
   });
   const [adminClaimed, setAdminClaimed] = useState<boolean>(false);
+  const adminClaimedKnownRef = useRef<boolean>(false);
+  const meCheckedWithoutTokenRef = useRef<boolean>(false);
   const [data, setData] = useState<BootstrapData | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [activeStoryIndex, setActiveStoryIndex] = useState<number | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [upgradeModalOpen, setUpgradeModalOpen] = useState<boolean>(false);
@@ -211,28 +233,86 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshData = useCallback(async () => {
+    setBootstrapError(null);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
     try {
       const headers: Record<string, string> = {};
       if (token) headers.Authorization = `Bearer ${token}`;
-      const res = await fetch("/api/news/bootstrap", { headers });
-      if (res.ok) {
-        const json = await res.json();
-        setData(json);
+      const res = await fetch("/api/news/bootstrap", { headers, signal: controller.signal });
+      if (!res.ok) {
+        setBootstrapError(`Server returned ${res.status}.`);
+      } else {
+        const contentType = res.headers.get("content-type") || "";
+        if (!contentType.includes("application/json")) {
+          setBootstrapError("Server returned a non-JSON response.");
+        } else {
+          const json = (await res.json()) as BootstrapData;
+          setData(json);
+          if (typeof json.adminClaimed === "boolean") {
+            adminClaimedKnownRef.current = true;
+            setAdminClaimed(json.adminClaimed);
+          }
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        setBootstrapError("Request timed out. Please try again.");
+      } else {
+        setBootstrapError("Unable to load homepage data. Check your connection and try again.");
       }
     } finally {
+      clearTimeout(timeoutId);
       setLoading(false);
     }
   }, [token]);
 
   const refreshMe = useCallback(async () => {
+    if (!token) {
+      // No session token: no session to validate. Avoids 401 console noise
+      // from an unauthenticated /api/auth/me request on every mount.
+      setUser(null);
+      meCheckedWithoutTokenRef.current = true;
+      return;
+    }
+    meCheckedWithoutTokenRef.current = false;
     const headers: Record<string, string> = {};
     if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch("/api/auth/me", { headers });
-    if (res.ok) {
-      const json = await res.json();
-      setUser(json.user || null);
-      setAdminClaimed(Boolean(json.adminClaimed));
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    let res: Response;
+    try {
+      res = await fetch("/api/auth/me", { headers, signal: controller.signal });
+    } catch {
+      clearTimeout(timeoutId);
+      return; // network failure: keep current state, retry next mount/refresh
     }
+    clearTimeout(timeoutId);
+    const contentType = res.headers.get("content-type") || "";
+    if (!contentType.includes("application/json")) return;
+    const json = (await res.json().catch(() => null)) as
+      | { user: AuthUser | null; adminClaimed?: boolean; error?: string }
+      | null;
+    if (!json) return;
+    if (typeof json.adminClaimed === "boolean") {
+      setAdminClaimed(json.adminClaimed);
+    }
+    if (res.ok && json.user) {
+      setUser(json.user);
+      return;
+    }
+    if (res.status === 401) {
+      if (token) {
+        // Stored session is invalid/expired: clear it so the UI does not
+        // keep sending a dead token or showing a stale signed-in state.
+        setUser(null);
+        setTokenState(null);
+        try { localStorage.removeItem("np_token"); } catch {}
+      } else {
+        setUser(null);
+      }
+    }
+    // 503/other transient failures: keep the existing user/token untouched.
   }, [token]);
 
   useEffect(() => {
@@ -284,6 +364,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         data,
         loading,
         refreshData,
+        bootstrapError,
         activeStoryIndex,
         openStory: (idx) => setActiveStoryIndex(idx),
         closeStory: () => setActiveStoryIndex(null),

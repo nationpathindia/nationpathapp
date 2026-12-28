@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  Activity,
+  ArrowUpRight,
   BarChart3,
   Bookmark,
   Briefcase,
@@ -7,14 +9,23 @@ import {
   Clock,
   Compass,
   Download,
+  ExternalLink,
+  Eye,
+  Globe,
+  Heart,
+  Loader2,
   Megaphone,
+  MousePointer,
   Pause,
   Play,
   Plus,
   Settings,
   ShieldCheck,
   Sparkles,
+  TrendingUp,
   Upload,
+  Users,
+  X,
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import { AD_SECTION_LABELS, invalidateAdCache } from "./AdSlotRenderer";
@@ -161,7 +172,7 @@ export function ReaderDashboardPage() {
 
   return (
     <main className="news-container py-10 space-y-8">
-      <header className="news-card p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+      <header className="news-card p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6 bg-gradient-to-r from-[#FAF7F1] to-white">
         <div className="space-y-1.5">
           <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#EA661B]">
             Reader Workspace · Email-Priority Account
@@ -197,6 +208,7 @@ export function ReaderDashboardPage() {
               Upgrade Pro (₹199/mo)
             </button>
           )}
+          <button type="button" onClick={() => navigate("/profile")} className="px-4 py-2.5 rounded-xl border text-xs font-semibold">My Profile</button>
         </div>
       </header>
 
@@ -469,6 +481,95 @@ const APPROVAL_BADGE_MAP: Record<string, string> = {
   pending: "bg-amber-50 text-amber-800 border-amber-200",
   rejected: "bg-red-50 text-red-700 border-red-200",
 };
+
+const HEALTH_SCORE_COLORS = {
+  excellent: "bg-emerald-500",
+  good: "bg-blue-500",
+  fair: "bg-amber-500",
+  poor: "bg-rose-500",
+} as const;
+
+function calculateHealthScore(camp: AdCampaignRecord): "excellent" | "good" | "fair" | "poor" {
+  const ctr = camp.impressions > 0 ? (camp.clicks / camp.impressions) * 100 : 0;
+  const budgetUtilization = camp.budgetInr > 0 ? (camp.spentInr / camp.budgetInr) * 100 : 0;
+  const deliveryRate = camp.impressions > 0 && camp.budgetInr > 0 ? (camp.impressions / (camp.budgetInr / (camp.cpcInr || 12))) * 100 : 0;
+  
+  let score = 0;
+  if (ctr >= 0.5) score += 30;
+  else if (ctr >= 0.2) score += 20;
+  else if (ctr >= 0.1) score += 10;
+  
+  if (budgetUtilization >= 80 && budgetUtilization <= 100) score += 30;
+  else if (budgetUtilization >= 50) score += 20;
+  else if (budgetUtilization > 0) score += 10;
+  
+  if (deliveryRate >= 90) score += 40;
+  else if (deliveryRate >= 70) score += 30;
+  else if (deliveryRate >= 50) score += 20;
+  else if (deliveryRate > 0) score += 10;
+  
+  if (score >= 80) return "excellent";
+  if (score >= 60) return "good";
+  if (score >= 40) return "fair";
+  return "poor";
+}
+
+function HealthBadge({ score }: { score: "excellent" | "good" | "fair" | "poor" }) {
+  const labels = { excellent: "Excellent", good: "Good", fair: "Fair", poor: "Needs Attention" };
+  const bgColors = { excellent: "bg-emerald-100 text-emerald-700 border-emerald-200", good: "bg-blue-100 text-blue-700 border-blue-200", fair: "bg-amber-100 text-amber-700 border-amber-200", poor: "bg-rose-100 text-rose-700 border-rose-200" };
+  const dotColors = { excellent: "bg-emerald-500", good: "bg-blue-500", fair: "bg-amber-500", poor: "bg-rose-500" };
+  
+  return (
+    <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-bold ${bgColors[score]}`}>
+      <span className={`w-2 h-2 rounded-full ${dotColors[score]}`} />
+      {labels[score]}
+    </span>
+  );
+}
+
+function KPICard({
+  label,
+  value,
+  sub,
+  icon,
+  trend,
+  trendLabel,
+  color = "text-[#111111]",
+}: {
+  label: string;
+  value: string;
+  sub?: string;
+  icon: React.ReactNode;
+  trend?: number;
+  trendLabel?: string;
+  color?: string;
+}) {
+  const isPositive = trend !== undefined && trend > 0;
+  const isNegative = trend !== undefined && trend < 0;
+  return (
+    <div className="news-card p-4 space-y-2">
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex-1 min-w-0">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-[#5f6368] truncate">{label}</p>
+          <p className={`text-lg sm:text-xl font-bold font-mono tabular-nums ${color} mt-0.5`}>{value}</p>
+          {sub && <p className="text-[11px] text-[#5f6368] mt-0.5">{sub}</p>}
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="w-8 h-8 rounded-xl bg-[#EA661B]/10 text-[#EA661B] flex items-center justify-center shrink-0">{icon}</span>
+          {trend !== undefined && (
+            <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold whitespace-nowrap ${
+              isPositive ? "bg-emerald-50 text-emerald-700" : isNegative ? "bg-rose-50 text-rose-700" : "bg-slate-100 text-slate-700"
+            }`}>
+              {isPositive ? <ArrowUpRight size={10} /> : isNegative ? <ArrowUpRight size={10} className="-rotate-180" /> : <Clock size={10} />}
+              {Math.abs(trend).toFixed(1)}%
+              {trendLabel && <span className="text-[9px] opacity-70">{trendLabel}</span>}
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function AdvertiserPortalPage() {
   const { user, token, setAuthModalOpen, showToast } = useApp();
@@ -749,27 +850,49 @@ export function AdvertiserPortalPage() {
         <div className="news-card p-12 text-center text-sm text-[#5f6368]">Loading advertiser metrics...</div>
       ) : data ? (
         <>
-          {/* CAMPAIGN KPI STRIP */}
-          <section className="grid grid-cols-2 md:grid-cols-6 gap-4">
-            {[
-              { label: "Active Campaigns", value: String(data.summary.activeCampaigns) },
-              { label: "Total Impressions", value: data.summary.totalViews.toLocaleString("en-IN") },
-              {
-                label: "Unique Views",
-                value: (data.summary.totalUniqueImpressions ?? 0).toLocaleString("en-IN"),
-              },
-              { label: "Total Clicks", value: data.summary.totalClicks.toLocaleString("en-IN") },
-              { label: "Avg CTR", value: `${data.summary.ctrPct}%` },
-              {
-                label: "Est. Spend / Budget",
-                value: `₹${data.summary.spentInr.toLocaleString("en-IN")} / ₹${data.summary.budgetInr.toLocaleString("en-IN")}`,
-              },
-            ].map((kpi) => (
-              <div key={kpi.label} className="news-card p-4">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#5f6368]">{kpi.label}</p>
-                <p className="text-lg sm:text-xl font-bold font-mono tabular-nums text-[#111111] mt-1">{kpi.value}</p>
-              </div>
-            ))}
+          {/* CAMPAIGN KPI STRIP - ENHANCED */}
+          <section className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
+            <KPICard
+              label="Active Campaigns"
+              value={String(data.summary.activeCampaigns)}
+              icon={<Activity size={16} />}
+              sub={v2Campaigns.length > 0 ? `${v2Campaigns.filter(c => c.status === "active").length} running` : undefined}
+            />
+            <KPICard
+              label="Total Impressions"
+              value={data.summary.totalViews.toLocaleString("en-IN")}
+              icon={<Eye size={16} />}
+              sub={data.summary.totalUniqueImpressions ? `${data.summary.totalUniqueImpressions.toLocaleString("en-IN")} unique` : undefined}
+            />
+            <KPICard
+              label="Total Clicks"
+              value={data.summary.totalClicks.toLocaleString("en-IN")}
+              icon={<MousePointer size={16} />}
+              trend={data.summary.totalViews > 0 ? ((data.summary.totalClicks / data.summary.totalViews) * 100) : 0}
+              trendLabel="CTR"
+            />
+            <KPICard
+              label="Avg CTR"
+              value={`${data.summary.ctrPct}%`}
+              icon={<TrendingUp size={16} />}
+              color="text-[#EA661B]"
+              trend={data.summary.ctrPct - 0.2}
+              trendLabel="vs benchmark"
+            />
+            <KPICard
+              label="Budget Utilization"
+              value={data.summary.budgetInr > 0 ? `${((data.summary.spentInr / data.summary.budgetInr) * 100).toFixed(1)}%` : "0%"}
+              icon={<BarChart3 size={16} />}
+              color={data.summary.budgetInr > 0 && data.summary.spentInr / data.summary.budgetInr > 0.9 ? "text-rose-600" : data.summary.budgetInr > 0 && data.summary.spentInr / data.summary.budgetInr > 0.7 ? "text-amber-600" : "text-emerald-600"}
+              sub={`₹${data.summary.spentInr.toLocaleString("en-IN")} / ₹${data.summary.budgetInr.toLocaleString("en-IN")}`}
+            />
+            <KPICard
+              label="Est. Revenue (₹)"
+              value={data.summary.totalClicks > 0 ? `₹${(data.summary.totalClicks * 12).toLocaleString("en-IN")}` : "₹0"}
+              icon={<Heart size={16} />}
+              color="text-[#16a34a]"
+              sub={`@ ₹${12}/click avg`}
+            />
           </section>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
@@ -1068,12 +1191,17 @@ export function AdvertiserPortalPage() {
                     const badgeClass =
                       APPROVAL_BADGE_MAP[camp.approvalStatus] ||
                       "bg-slate-100 text-slate-700 border-slate-200";
+                    const budgetUtil = camp.budgetInr > 0 ? (camp.spentInr / camp.budgetInr) * 100 : 0;
+                    const deliveryRate = camp.impressions > 0 && camp.budgetInr > 0 ? (camp.impressions / (camp.budgetInr / (camp.cpcInr || 12))) * 100 : 0;
+                    const healthScore = calculateHealthScore(camp);
+                    const daysRemaining = Math.max(0, Math.ceil((new Date(camp.endDate).getTime() - Date.now()) / 86400000));
+                    
                     return (
                       <div
                         key={camp.id}
-                        className="p-4 rounded-xl border border-[#E7DFD2] bg-[#FAF7F1] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                        className="p-4 rounded-xl border border-[#E7DFD2] bg-white flex flex-col sm:flex-row sm:items-start justify-between gap-4 hover:border-[#163C80]/50 transition"
                       >
-                        <div className="flex items-start gap-3 min-w-0">
+                        <div className="flex items-start gap-3 min-w-0 flex-1">
                           {thumb && (
                             <img
                               src={thumb}
@@ -1081,7 +1209,7 @@ export function AdvertiserPortalPage() {
                               className="w-20 h-14 rounded-lg object-cover border border-[#E7DFD2] shrink-0"
                             />
                           )}
-                          <div className="min-w-0 space-y-1">
+                          <div className="min-w-0 space-y-2 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="text-[11px] font-mono font-bold text-[#163C80]">
                                 {camp.placementCodes.join(", ")} · {camp.status.toUpperCase()}
@@ -1089,6 +1217,7 @@ export function AdvertiserPortalPage() {
                               <span className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${badgeClass}`}>
                                 {camp.approvalStatus.toUpperCase()}
                               </span>
+                              <HealthBadge score={healthScore} />
                               {camp.isPolitical && (
                                 <span className="text-[10px] font-semibold px-2 py-0.5 rounded border bg-indigo-50 text-indigo-800 border-indigo-200 inline-flex items-center gap-1">
                                   <ShieldCheck size={10} /> Political / ECI
@@ -1096,8 +1225,26 @@ export function AdvertiserPortalPage() {
                               )}
                             </div>
                             <h3 className="text-sm font-bold text-[#111111] truncate">{camp.name}</h3>
-                            <p className="text-xs font-mono text-[#5f6368] tabular-nums">
-                              {camp.impressions.toLocaleString("en-IN")} impr ({camp.uniqueImpressions.toLocaleString("en-IN")} uniq) · {camp.clicks} clicks · {ctr}% CTR · Spend ₹{camp.spentInr.toLocaleString("en-IN")} / ₹{camp.budgetInr.toLocaleString("en-IN")}
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                              <div className="p-2 bg-slate-50 rounded-lg">
+                                <span className="text-slate-500 block">CTR</span>
+                                <span className="font-mono font-bold text-[#163C80]">{ctr}%</span>
+                              </div>
+                              <div className="p-2 bg-slate-50 rounded-lg">
+                                <span className="text-slate-500 block">Budget Used</span>
+                                <span className="font-mono font-bold text-[#5f6368]">{budgetUtil.toFixed(1)}%</span>
+                              </div>
+                              <div className="p-2 bg-slate-50 rounded-lg">
+                                <span className="text-slate-500 block">Delivery</span>
+                                <span className={`font-mono font-bold ${deliveryRate >= 90 ? "text-emerald-600" : deliveryRate >= 70 ? "text-amber-600" : "text-rose-600"}`}>{deliveryRate.toFixed(0)}%</span>
+                              </div>
+                              <div className="p-2 bg-slate-50 rounded-lg">
+                                <span className="text-slate-500 block">Days Left</span>
+                                <span className={`font-mono font-bold ${daysRemaining <= 3 ? "text-rose-600" : daysRemaining <= 7 ? "text-amber-600" : "text-emerald-600"}`}>{daysRemaining}d</span>
+                              </div>
+                            </div>
+                            <p className="text-[11px] text-[#5f6368]">
+                              {camp.impressions.toLocaleString("en-IN")} impr ({camp.uniqueImpressions.toLocaleString("en-IN")} uniq) · {camp.clicks} clicks · Spend ₹{camp.spentInr.toLocaleString("en-IN")} / ₹{camp.budgetInr.toLocaleString("en-IN")}
                             </p>
                             <p className="text-[11px] text-[#5f6368]">
                               {camp.startDate.slice(0, 10)} → {camp.endDate.slice(0, 10)} · Devices: {camp.targetDevices.join(", ")}
@@ -1105,24 +1252,33 @@ export function AdvertiserPortalPage() {
                           </div>
                         </div>
 
-                        {camp.approvalStatus === "approved" && camp.status !== "expired" && camp.status !== "completed" && (
+                        <div className="flex flex-col sm:flex-row items-start sm:items-center gap-2 shrink-0">
+                          {camp.approvalStatus === "approved" && camp.status !== "expired" && camp.status !== "completed" && (
+                            <button
+                              type="button"
+                              onClick={() => toggleCampaignV2Status(camp)}
+                              className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 ${
+                                camp.status === "active" || camp.status === "scheduled"
+                                  ? "border border-[#E7DFD2] bg-white text-[#111111] hover:border-[#163C80]"
+                                  : "bg-emerald-600 text-white hover:bg-emerald-700"
+                              }`}
+                            >
+                              {camp.status === "active" || camp.status === "scheduled" ? (
+                                <Pause size={13} />
+                              ) : (
+                                <Play size={13} />
+                              )}
+                              <span>{camp.status === "active" || camp.status === "scheduled" ? "Pause" : "Resume"}</span>
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() => toggleCampaignV2Status(camp)}
-                            className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 ${
-                              camp.status === "active" || camp.status === "scheduled"
-                                ? "border border-[#E7DFD2] bg-white text-[#111111]"
-                                : "bg-emerald-600 text-white"
-                            }`}
+                            className="px-3 py-2 rounded-lg text-xs font-medium text-[#163C80] border border-[#E7DFD2] bg-white hover:bg-[#163C80]/5 hover:text-[#163C80]"
                           >
-                            {camp.status === "active" || camp.status === "scheduled" ? (
-                              <Pause size={13} />
-                            ) : (
-                              <Play size={13} />
-                            )}
-                            <span>{camp.status === "active" || camp.status === "scheduled" ? "Pause" : "Resume"}</span>
+                            <ExternalLink size={12} className="mr-1" />
+                            Details
                           </button>
-                        )}
+                        </div>
                       </div>
                     );
                   })}

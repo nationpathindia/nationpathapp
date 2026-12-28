@@ -1,26 +1,40 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
+  AlertTriangle,
   Bell,
+  Bot,
   CheckCircle2,
   CloudUpload,
   Download,
   Edit3,
   ExternalLink,
   Eye,
+  FileText,
   FolderOpen,
   Globe,
   History,
   Languages,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Pencil,
+  Pause,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
+  Share2,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
   UserPlus,
   Wand2,
+  X,
+  Clock,
 } from "lucide-react";
 import {
   AdsOverview,
@@ -30,7 +44,12 @@ import {
   type DashboardPayload,
 } from "./AdminDashboardWidgets";
 import { MediaPickerModal } from "./MediaLibraryAndPicker";
+import { StoryEditorModal } from "./StoryEditorModal";
+import { CmsConfirmDialog, CmsUnsavedChangesDialog } from "./CmsInteraction";
 import type { SeparateAstroAnalytics, SeparateNewsAnalytics } from "./AdminCmsSeparatedDesks";
+import { mediaProxyUrl } from "../utils/imageUpload";
+import { safeDate } from "../utils/seo";
+import { parsePastedArticle, type ArticleImportResult } from "../utils/articleImport";
 import {
   SUPPORTED_LANGUAGES,
   type AdSlot,
@@ -44,6 +63,7 @@ import {
   type AuthUser,
   type AuthorProfile,
   type Category,
+  type ContentOrigin,
   type ElectionRecord,
   type ExpertStatement,
   type GrievanceReport,
@@ -141,6 +161,29 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
   const [studioTab, setStudioTab] = useState<StudioTab>("core");
   const [editingId, setEditingId] = useState<string | null>(null);
   const contentRef = useRef<HTMLTextAreaElement | null>(null);
+  const cleanSnapshotRef = useRef<Record<string, unknown> | null>(null);
+  const needsCleanSnapshot = useRef(false);
+  const editorFormRef = useRef<HTMLFormElement | null>(null);
+
+  // V2.0: Paste & Import creation mode
+  const [creationMode, setCreationMode] = useState<"manual" | "import">("manual");
+  const [pasteText, setPasteText] = useState("");
+  const [importResult, setImportResult] = useState<ArticleImportResult | null>(null);
+
+  const buildSnapshot = (): Record<string, unknown> => ({
+    title, slug, excerpt, categoryId, subcategoryId, authorName, language,
+    publishedAt, scheduledAt, status, tagsText, content,
+    image, primaryImageAlt, imageCredit, primaryImageCaption,
+    galleryImages, videoUrl, storyImage, bannerImage,
+    shortBrief, background, whyItMatters, whatsNext,
+    highlights, takeaways, timeline, expertOpinion,
+    factStatus, factVerdict, factNote, faqItems,
+    sourceAttribution, verifiedBy, breaking, flash, featured,
+    isEditorial, isAstrology, isEditorsPick,
+    homepagePriority, breakingPriority,
+    seoTitle, seoDescription, seoKeywordsText, canonicalUrl, noIndex,
+    contentOrigin,
+  });
 
   // 1. Core & Body
   const [title, setTitle] = useState("");
@@ -153,6 +196,7 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
   const [publishedAt, setPublishedAt] = useState(() => new Date().toISOString().slice(0, 16));
   const [scheduledAt, setScheduledAt] = useState("");
   const [status, setStatus] = useState<"approved" | "pending" | "draft" | "archived">("approved");
+  const [contentOrigin, setContentOrigin] = useState<ContentOrigin>("editorial");
   const [tagsText, setTagsText] = useState("");
   const [content, setContent] = useState("");
 
@@ -160,12 +204,14 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
   const [image, setImage] = useState("/src/assets/images/hero_parliament_india_1796214376155.jpg");
   const [primaryImageAlt, setPrimaryImageAlt] = useState("");
   const [imageCredit, setImageCredit] = useState("NationPath Photo Desk");
+  const [primaryImageCaption, setPrimaryImageCaption] = useState("");
   const [galleryImages, setGalleryImages] = useState<string[]>([]);
   const [newGalleryUrl, setNewGalleryUrl] = useState("");
   const [videoUrl, setVideoUrl] = useState("");
   const [storyImage, setStoryImage] = useState("");
   const [bannerImage, setBannerImage] = useState("");
   const [pickerTarget, setPickerTarget] = useState<"primary" | "gallery" | "inline" | "story" | "banner" | null>(null);
+  const uploadSeqRef = useRef(0);
 
   // 3. Editorial Intelligence & 6-Language Translations
   const [shortBrief, setShortBrief] = useState("");
@@ -209,6 +255,103 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
   const [aiBusy, setAiBusy] = useState(false);
   const [statusFilter, setStatusFilter] = useState<"all" | "approved" | "pending" | "draft" | "archived">("all");
   const [query, setQuery] = useState("");
+  const [sortBy, setSortBy] = useState<"date" | "views" | "title">("date");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [pendingArchive, setPendingArchive] = useState<{ id: string; title: string } | null>(null);
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string } | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [formDirty, setFormDirty] = useState(false);
+  const [editorModalOpen, setEditorModalOpen] = useState(false);
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
+
+  // --- Story creation from article ---
+  const [storyBusy, setStoryBusy] = useState(false);
+  const [storyResult, setStoryResult] = useState<"success" | "error" | null>(null);
+  const [storyError, setStoryError] = useState("");
+  const [editorStory, setEditorStory] = useState<NewsStory | null>(null);
+  const [editorStoryOpen, setEditorStoryOpen] = useState(false);
+  const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = useState(false);
+
+  // --- Publishing process modal state ---
+  const [publishModalOpen, setPublishModalOpen] = useState(false);
+  const [publishStage, setPublishStage] = useState<"saving" | "validating" | "processing" | "publishing" | "confirming" | null>(null);
+  const [publishProgress, setPublishProgress] = useState(0);
+  const [publishResult, setPublishResult] = useState<"success" | "error" | null>(null);
+  const [publishError, setPublishError] = useState("");
+  const [publishBusy, setPublishBusy] = useState(false);
+  const [publishScheduled, setPublishScheduled] = useState(false);
+
+  useEffect(() => {
+    if (!editorModalOpen && !publishModalOpen) return;
+    const bodyOverflow = document.body.style.overflow;
+    const htmlOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = "hidden";
+    document.documentElement.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = bodyOverflow;
+      document.documentElement.style.overflow = htmlOverflow;
+    };
+  }, [editorModalOpen, publishModalOpen]);
+
+  const handleStoryEditorSave = async (story: NewsStory) => {
+    const res = await fetch(`/api/admin/stories/${story.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify(story),
+    });
+    if (res.ok) {
+      showToast("Story draft saved.");
+      await reload();
+    }
+  };
+
+  const handleStoryEditorPublish = async (story: NewsStory) => {
+    const res = await fetch(`/api/admin/stories/${story.id}/publish`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      showToast("Story published.");
+      await reload();
+    }
+  };
+
+  const handleStoryEditorClose = () => {
+    setEditorStoryOpen(false);
+    setEditorStory(null);
+  };
+
+  // --- Uploading process modal state ---
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [uploadFileName, setUploadFileName] = useState("");
+  const [uploadFileSize, setUploadFileSize] = useState(0);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadSpeed, setUploadSpeed] = useState<string>("");
+  const [uploadTimeRemaining, setUploadTimeRemaining] = useState<string>("");
+  const [uploadResult, setUploadResult] = useState<"success" | "error" | null>(null);
+  const [uploadError, setUploadError] = useState("");
+  const [uploadBusy, setUploadBusy] = useState(false);
+  const [uploadThumbnail, setUploadThumbnail] = useState<string | null>(null);
+  const [uploadTarget, setUploadTarget] = useState<"primary" | "gallery" | "story" | "banner" | null>(null);
+
+  // --- Deleting process modal state ---
+  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string; type: "article" | "media" } | null>(null);
+  const [deleteProgress, setDeleteProgress] = useState(0);
+  const [deleteResult, setDeleteResult] = useState<"success" | "error" | null>(null);
+  const [deleteError, setDeleteError] = useState("");
+  const [deleteBusy2, setDeleteBusy2] = useState(false);
+  const [deleteDependencyBlocked, setDeleteDependencyBlocked] = useState(false);
+  const [deleteOperation, setDeleteOperation] = useState<"archive" | "delete" | null>(null);
+
+  const slugFromTitle = (t: string): string =>
+    t.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "").slice(0, 80) || "story";
+
+  const wordCount = content.replace(/<[^>]+>/g, " ").split(/\s+/).filter(Boolean).length;
 
   const availableSubs = useMemo(
     () => overview.subcategories.filter((s) => s.categoryId === categoryId),
@@ -232,6 +375,7 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
     setImage("/src/assets/images/hero_parliament_india_1796214376155.jpg");
     setPrimaryImageAlt("");
     setImageCredit("NationPath Photo Desk");
+    setPrimaryImageCaption("");
     setGalleryImages([]);
     setVideoUrl("");
     setStoryImage("");
@@ -266,6 +410,62 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
     setIsEditorsPick(false);
     setHomepagePriority(80);
     setBreakingPriority(0);
+    setFormDirty(false);
+    setValidationErrors({});
+    setSubmitting(false);
+    setCreationMode("manual");
+    setImportResult(null);
+    setPasteText("");
+    setContentOrigin("editorial");
+    needsCleanSnapshot.current = true;
+  };
+
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (formDirty) {
+        e.preventDefault();
+        e.returnValue = "You have unsaved changes to this article. Leave anyway?";
+        return "You have unsaved changes to this article. Leave anyway?";
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [formDirty]);
+
+  // Recompute dirty on every render by comparing live field values to the
+  // clean snapshot captured on loadForEdit / resetForm. Covers every editable
+  // field (category, subcategory, SEO, FAQ, timeline, images, etc.) without
+  // wiring each onChange individually. No false warnings when unchanged.
+  useEffect(() => {
+    if (needsCleanSnapshot.current) {
+      cleanSnapshotRef.current = buildSnapshot();
+      needsCleanSnapshot.current = false;
+      setFormDirty(false);
+      return;
+    }
+    if (cleanSnapshotRef.current) {
+      const current = buildSnapshot();
+      setFormDirty(JSON.stringify(current) !== JSON.stringify(cleanSnapshotRef.current));
+    }
+  });
+
+  const handleModalClose = () => {
+    if (formDirty) {
+      setCloseConfirmOpen(true);
+      return;
+    }
+    setEditorModalOpen(false);
+  };
+
+  const handleModalDiscard = () => {
+    setCloseConfirmOpen(false);
+    setEditorModalOpen(false);
+  };
+
+  const handleModalSaveAndClose = () => {
+    setCloseConfirmOpen(false);
+    editorFormRef.current?.requestSubmit();
+    setEditorModalOpen(false);
   };
 
   const loadForEdit = (art: Article) => {
@@ -277,15 +477,17 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
     setSubcategoryId(art.subcategoryId || "");
     setAuthorName(art.authorName || "NationPath Newsroom");
     setLanguage(art.language || "en");
+    setFormDirty(false);
     setPublishedAt(art.publishedAt ? art.publishedAt.slice(0, 16) : new Date().toISOString().slice(0, 16));
     setScheduledAt(art.scheduledAt ? art.scheduledAt.slice(0, 16) : "");
     setStatus((art.status === "rejected" ? "draft" : art.status) || "approved");
-    setTagsText((art.tags || []).join(", "));
-    setContent(art.content);
+    setTagsText(asArray(art.tags).join(", "));
+    setContent(typeof art.content === "string" ? art.content : "");
     setImage(art.primaryImage || "");
     setPrimaryImageAlt(art.primaryImageAlt || "");
     setImageCredit(art.imageCredit || "");
-    setGalleryImages(art.images || []);
+    setPrimaryImageCaption(art.primaryImageCaption || "");
+    setGalleryImages(asArray(art.images));
     setVideoUrl(art.videoUrl || "");
     setStoryImage(art.storyImage || "");
     setBannerImage(art.bannerImage || "");
@@ -293,10 +495,10 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
     setBackground(art.background || "");
     setWhyItMatters(art.whyItMatters || "");
     setWhatsNext(art.whatsNext || "");
-    setHighlights(art.keyHighlights || []);
-    setTakeaways(art.keyTakeaways || []);
-    setTimeline(art.timeline || []);
-    setExpertOpinion(art.expertOpinion || []);
+    setHighlights(asArray(art.keyHighlights));
+    setTakeaways(asArray(art.keyTakeaways));
+    setTimeline(asArray(art.timeline));
+    setExpertOpinion(asArray(art.expertOpinion));
     const fcFirst = Array.isArray(art.factCheck)
       ? art.factCheck[0]
       : art.factCheck && typeof art.factCheck === "object"
@@ -307,18 +509,18 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
       fcFirst?.verdict || fcFirst?.claim || (typeof art.factCheck === "string" ? art.factCheck : "")
     );
     setFactNote(fcFirst?.note || fcFirst?.explanation || "");
-    setFaqItems(art.faqItems || []);
+    setFaqItems(asArray(art.faqItems));
     const sdObj = art.sourceDesk && typeof art.sourceDesk === "object" ? art.sourceDesk : null;
     setSourceAttribution(
       sdObj?.attribution || (typeof art.sourceDesk === "string" ? art.sourceDesk : "")
     );
     setVerifiedBy(sdObj?.verifiedBy || "");
-    setTranslations(art.translations || {});
-    setRevisions(art.revisions || []);
+    setTranslations(asObject(art.translations));
+    setRevisions(asArray(art.revisions));
     setDuplicateMatches([]);
     setSeoTitle(art.seoTitle || "");
     setSeoDescription(art.seoDescription || "");
-    setSeoKeywordsText((art.seoKeywords || []).join(", "));
+    setSeoKeywordsText(asArray(art.seoKeywords).join(", "));
     setCanonicalUrl(art.canonicalUrl || "");
     setNoIndex(Boolean(art.noIndex));
     setBreaking(art.breaking);
@@ -329,6 +531,142 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
     setIsEditorsPick(art.isEditorsPick);
     setHomepagePriority(art.homepagePriority || 50);
     setBreakingPriority(art.breakingPriority || 0);
+    setCreationMode("manual");
+    setImportResult(null);
+    setPasteText("");
+    setContentOrigin(art.contentOrigin === "ai" || art.contentOrigin === "ai_assisted" ? art.contentOrigin : "editorial");
+    needsCleanSnapshot.current = true;
+  };
+
+  const asArray = (v: any): any[] => {
+    if (Array.isArray(v)) return v;
+    if (typeof v === "string") {
+      try { const p = JSON.parse(v); return Array.isArray(p) ? p : []; } catch { return []; }
+    }
+    return [];
+  };
+  const asObject = (v: any): any => {
+    if (v && typeof v === "object" && !Array.isArray(v)) return v;
+    if (typeof v === "string") {
+      try { const p = JSON.parse(v); return p && typeof p === "object" && !Array.isArray(p) ? p : {}; } catch { return {}; }
+    }
+    return {};
+  };
+
+  const openArticleEditor = async (art: Article) => {
+    try {
+      const res = await fetch(`/api/admin/articles/${art.id}`, { headers: { Authorization: `Bearer ${token}` } });
+      if (!res.ok) { showToast("Could not load the full article for editing."); return; }
+      const full = await res.json().catch(() => null);
+      if (!full || typeof full !== "object") { showToast("Unexpected article response while opening the editor."); return; }
+      if (!full.content) { showToast("This article is missing its content in the API response."); return; }
+      loadForEdit(full);
+      setEditorModalOpen(true);
+    } catch {
+      showToast("Could not load the full article for editing.");
+    }
+  };
+
+  const previewUrlFor = (artSlug: string, catId?: string) => {
+    const catSlug = overview.categories.find((c) => c.id === (catId || categoryId))?.slug || "india";
+    return `/news/${catSlug}/${artSlug}?preview=1`;
+  };
+
+  const applyImportResult = () => {
+    if (!importResult) return;
+    const f = importResult.fields;
+    if (f.title) setTitle(f.title);
+    if (f.slug) setSlug(f.slug);
+    if (f.excerpt) setExcerpt(f.excerpt);
+    if (f.categoryName) {
+      const wanted = f.categoryName.trim().toLowerCase();
+      const match = overview.categories.find(
+        (c) => c.name.trim().toLowerCase() === wanted || c.slug.trim().toLowerCase() === wanted
+      );
+      if (match) {
+        setCategoryId(match.id);
+        if (f.subcategoryName) {
+          const subMatch = overview.subcategories.find(
+            (s) => s.categoryId === match.id && (s.name.trim().toLowerCase() === f.subcategoryName!.trim().toLowerCase() || s.slug.trim().toLowerCase() === f.subcategoryName!.trim().toLowerCase())
+          );
+          setSubcategoryId(subMatch?.id || "");
+        }
+      }
+    }
+    if (f.authorName) setAuthorName(f.authorName);
+    if (f.tags?.length) setTagsText(f.tags.join(", "));
+    if (f.seoTitle) setSeoTitle(f.seoTitle);
+    if (f.seoDescription) setSeoDescription(f.seoDescription);
+    if (f.shortBrief) setShortBrief(f.shortBrief);
+    if (f.background) setBackground(f.background);
+    if (f.whyItMatters) setWhyItMatters(f.whyItMatters);
+    if (f.whatsNext) setWhatsNext(f.whatsNext);
+    if (f.keyHighlights.length) setHighlights(f.keyHighlights);
+    if (f.keyTakeaways.length) setTakeaways(f.keyTakeaways);
+    if (f.faqItems.length) setFaqItems(f.faqItems);
+    if (f.sourceAttribution) setSourceAttribution(f.sourceAttribution);
+    if (f.primaryImage) setImage(f.primaryImage);
+    if (f.videoUrl) setVideoUrl(f.videoUrl);
+    if (f.contentHtml) setContent(f.contentHtml);
+    setStatus("draft");
+    setCreationMode("manual");
+    setStudioTab("core");
+    setFormDirty(true);
+    showToast("Import mapped into the editor as a draft. Review and correct fields, then Save Draft — importing never publishes.");
+  };
+
+  const handlePreview = async () => {
+    if (creationMode === "import") {
+      showToast("Apply the Paste & Import mapping first, then preview from the Manual Editor.");
+      return;
+    }
+    if (editingId && !formDirty && slug.trim()) {
+      window.open(previewUrlFor(slug.trim()), "_blank", "noopener");
+      return;
+    }
+    showToast("Saving first so Preview shows the real public article page. Preview never changes the article status…");
+    const saved = await saveDraftAndPreview();
+    if (saved?.slug) {
+      window.open(previewUrlFor(saved.slug, saved.categoryId), "_blank", "noopener");
+    }
+  };
+
+  const saveDraftAndPreview = async () => {
+    const keywords = seoKeywordsText.split(",").map((s) => s.trim()).filter(Boolean);
+    const tags = tagsText.split(",").map((s) => s.trim()).filter(Boolean);
+    const formattedContent = content.trim().startsWith("<")
+      ? content
+      : `<p>${content.split("\n\n").join("</p><p>")}</p>`;
+    const bodyPayload = {
+      title,
+      slug: slug.trim() || undefined,
+      excerpt: excerpt || content.replace(/<[^>]+>/g, " ").slice(0, 140),
+      content: formattedContent,
+      language,
+      categoryId: categoryId || overview.categories[0]?.id,
+      subcategoryId: subcategoryId || undefined,
+      authorName: authorName.trim() || undefined,
+      publishedAt: publishedAt ? new Date(publishedAt).toISOString() : undefined,
+      scheduledAt: scheduledAt ? new Date(scheduledAt).toISOString() : undefined,
+      status: "draft",
+      contentOrigin,
+      tags: tags.length > 0 ? tags : undefined,
+      primaryImage: image || undefined,
+      primaryImageAlt: primaryImageAlt.trim() || undefined,
+      imageCredit: imageCredit.trim() || undefined,
+      images: galleryImages.length > 0 ? galleryImages : undefined,
+      videoUrl: videoUrl.trim() || undefined,
+      storyImage: storyImage.trim() || undefined,
+      bannerImage: bannerImage.trim() || undefined,
+    };
+    const res = await fetch("/api/admin/articles", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify(bodyPayload),
+    });
+    if (!res.ok) return null;
+    const json = await res.json().catch(() => ({}));
+    return json?.article || null;
   };
 
   const wrapSelection = (before: string, after: string) => {
@@ -452,28 +790,145 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
     }
   };
 
-  const handleUploadFor = (target: "primary" | "gallery" | "story" | "banner", file: File | undefined) => {
+  const handleUploadFor = async (target: "primary" | "gallery" | "story" | "banner", file: File | undefined) => {
     if (!file) return;
+    if (uploadBusy) {
+      showToast("An upload is already in progress. Please wait.");
+      return;
+    }
+
+    // Build thumbnail preview
+    let thumbnail: string | null = null;
+    try {
+      thumbnail = await prepareImageDataUrl(file);
+    } catch {
+      thumbnail = null;
+    }
+
+    setUploadTarget(target);
+    setUploadFileName(file.name);
+    setUploadFileSize(file.size);
+    setUploadThumbnail(thumbnail);
+    setUploadProgress(0);
+    setUploadSpeed("");
+    setUploadTimeRemaining("");
+    setUploadResult(null);
+    setUploadError("");
+    setUploadModalOpen(true);
+    setUploadBusy(true);
+
+    const startTime = Date.now();
+    let lastLoaded = 0;
+    let lastTime = startTime;
+
+    const seq = ++uploadSeqRef.current;
     const reader = new FileReader();
     reader.onload = async () => {
-      if (typeof reader.result !== "string") return;
-      const res = await fetch("/api/admin/media/upload", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ dataUrl: reader.result, folder: "news", title: title || file.name }),
-      });
-      const json = await res.json();
-      if (res.ok && json.url) {
-        if (target === "primary") setImage(json.url);
-        if (target === "gallery") setGalleryImages((prev) => [...prev, json.url]);
-        if (target === "story") setStoryImage(json.url);
-        if (target === "banner") setBannerImage(json.url);
-        showToast(`Uploaded to Media Library (${json.storage}).`);
-      } else {
-        showToast(json.error || "Upload failed.");
+      if (typeof reader.result !== "string") {
+        setUploadBusy(false);
+        setUploadResult("error");
+        setUploadError("Could not read the selected image file.");
+        return;
+      }
+
+      try {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/api/admin/media/upload");
+        xhr.setRequestHeader("Content-Type", "application/json");
+        xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable && seq === uploadSeqRef.current) {
+            const pct = Math.round((event.loaded / Math.max(1, event.total)) * 100);
+            setUploadProgress(pct);
+            const now = Date.now();
+            const elapsed = (now - startTime) / 1000;
+            const loadedDelta = event.loaded - lastLoaded;
+            const timeDelta = (now - lastTime) / 1000;
+            if (timeDelta > 0 && loadedDelta > 0) {
+              const bytesPerSec = loadedDelta / timeDelta;
+              const mbPerSec = (bytesPerSec / (1024 * 1024)).toFixed(2);
+              setUploadSpeed(`${mbPerSec} MB/s`);
+              const remainingBytes = event.total - event.loaded;
+              const remainingSec = remainingBytes / bytesPerSec;
+              if (remainingSec > 0 && remainingSec < 86400) {
+                const m = Math.floor(remainingSec / 60);
+                const s = Math.floor(remainingSec % 60);
+                setUploadTimeRemaining(`${m}m ${s}s remaining`);
+              }
+            }
+            lastLoaded = event.loaded;
+            lastTime = now;
+          }
+        };
+
+        xhr.onerror = () => {
+          if (seq !== uploadSeqRef.current) return;
+          setUploadBusy(false);
+          setUploadResult("error");
+          setUploadError("Network error during upload. Check the connection and retry.");
+        };
+
+        xhr.onload = () => {
+          if (seq !== uploadSeqRef.current) return;
+          setUploadBusy(false);
+          setUploadProgress(100);
+          setUploadSpeed("");
+          setUploadTimeRemaining("");
+
+          let json: any = {};
+          try {
+            json = JSON.parse(xhr.responseText || "{}");
+          } catch {
+            json = {};
+          }
+
+          if (xhr.status >= 200 && xhr.status < 300) {
+            const proxied = mediaProxyUrl(json.url);
+            if (target === "primary") setImage(proxied);
+            if (target === "gallery") setGalleryImages((prev) => [...prev, proxied]);
+            if (target === "story") setStoryImage(proxied);
+            if (target === "banner") setBannerImage(proxied);
+            setUploadResult("success");
+            setTimeout(() => {
+              setUploadModalOpen(false);
+              setUploadResult(null);
+              setUploadProgress(0);
+              setUploadFileName("");
+              setUploadFileSize(0);
+              setUploadThumbnail(null);
+              setUploadTarget(null);
+            }, 1000);
+          } else {
+            setUploadResult("error");
+            setUploadError(json?.error || `Upload failed (HTTP ${xhr.status}).`);
+          }
+        };
+
+        const safePayload = {
+          dataUrl: reader.result,
+          folder: "news",
+          title: title || file.name,
+        };
+        xhr.send(JSON.stringify(safePayload));
+      } catch {
+        if (seq !== uploadSeqRef.current) return;
+        setUploadBusy(false);
+        setUploadResult("error");
+        setUploadError("Upload failed. Please retry.");
       }
     };
     reader.readAsDataURL(file);
+  };
+
+  const retryUpload = () => {
+    if (!uploadTarget || uploadBusy) return;
+    // Re-trigger upload for the same target - user needs to re-select file
+    setUploadModalOpen(false);
+    setUploadResult(null);
+    setUploadProgress(0);
+    setUploadError("");
+    showToast("Please select the file again to retry upload.");
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -483,6 +938,26 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
     const formattedContent = content.trim().startsWith("<")
       ? content
       : `<p>${content.split("\n\n").join("</p><p>")}</p>`;
+
+    // Client-side validation for required fields
+    const errors: Record<string, string> = {};
+    if (!title.trim()) errors.title = "Headline is required.";
+    else if (title.trim().length < 4) errors.title = "Headline must be at least 4 characters.";
+    if (!content.trim()) errors.content = "Article body is required.";
+    else if (content.trim().length < 10) errors.content = "Article body must be at least 10 characters.";
+    if (!categoryId) errors.category = "Category is required.";
+    if (!excerpt.trim() && content.trim().length > 0 && !slug.trim()) {
+      // excerpt auto-fills from content server-side; no error if content exists
+    }
+    if (slug.trim() && !/^[a-z0-9-]+$/.test(slug.trim())) {
+      errors.slug = "Slug may only contain lowercase letters, numbers and hyphens.";
+    }
+    if (Object.keys(errors).length > 0) {
+      setValidationErrors(errors);
+      showToast(Object.values(errors)[0]);
+      return;
+    }
+    setValidationErrors({});
 
     const cleanTranslations: Partial<Record<SupportedLanguage, ArticleTranslation>> = {};
     for (const [k, v] of Object.entries(translations)) {
@@ -512,10 +987,12 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
       publishedAt: publishedAt ? new Date(publishedAt).toISOString() : undefined,
       scheduledAt: scheduledAt ? new Date(scheduledAt).toISOString() : undefined,
       status,
+      contentOrigin,
       tags: tags.length > 0 ? tags : undefined,
       primaryImage: image || undefined,
       primaryImageAlt: primaryImageAlt.trim() || undefined,
       imageCredit: imageCredit.trim() || undefined,
+      primaryImageCaption: primaryImageCaption.trim() || undefined,
       images: galleryImages.length > 0 ? galleryImages : undefined,
       videoUrl: videoUrl.trim() || undefined,
       storyImage: storyImage.trim() || undefined,
@@ -547,21 +1024,80 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
       noIndex,
     };
 
-    const res = await fetch(editingId ? `/api/admin/articles/${editingId}` : "/api/admin/articles", {
-      method: editingId ? "PATCH" : "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify(bodyPayload),
-    });
+    // Open publishing modal and run through stages
+    setPublishScheduled(status === "pending" && !!scheduledAt);
+    setPublishModalOpen(true);
+    setPublishResult(null);
+    setPublishError("");
+    setPublishProgress(0);
+    setPublishBusy(true);
 
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      showToast(err.error || "Failed to save article.");
+    const stages: Array<{ stage: "saving" | "validating" | "processing" | "publishing" | "confirming"; progress: number }> = [
+      { stage: "saving", progress: 15 },
+      { stage: "validating", progress: 35 },
+      { stage: "processing", progress: 55 },
+      { stage: "publishing", progress: 75 },
+      { stage: "confirming", progress: 90 },
+    ];
+
+    let stageIndex = 0;
+    const advanceStage = () => {
+      if (stageIndex < stages.length) {
+        const { stage, progress } = stages[stageIndex];
+        setPublishStage(stage);
+        setPublishProgress(progress);
+        stageIndex += 1;
+      }
+    };
+
+    advanceStage();
+
+    let res: Response;
+    try {
+      res = await fetch(editingId ? `/api/admin/articles/${editingId}` : "/api/admin/articles", {
+        method: editingId ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify(bodyPayload),
+      });
+    } catch {
+      setPublishBusy(false);
+      setPublishResult("error");
+      setPublishError("Network error. Could not save article. Check your connection and retry.");
+      setPublishProgress(0);
+      setPublishStage(null);
       return;
     }
 
-    showToast(editingId ? "Full article changes saved live." : "Article published from Studio.");
-    resetForm();
-    await reload();
+    if (!res.ok) {
+      setPublishBusy(false);
+      setPublishResult("error");
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      setPublishError((err && err.error) || "Failed to save article.");
+      setPublishProgress(0);
+      setPublishStage(null);
+      return;
+    }
+
+    // Advance through remaining stages after successful response
+    while (stageIndex < stages.length) {
+      advanceStage();
+      await new Promise((r) => setTimeout(r, 400));
+    }
+
+    setPublishBusy(false);
+    setPublishResult("success");
+    setPublishProgress(100);
+    setPublishStage(null);
+
+    // After a short delay to let user see success, reset and reload
+    setTimeout(() => {
+      setPublishModalOpen(false);
+      setPublishResult(null);
+      setPublishProgress(0);
+      setPublishError("");
+      resetForm();
+      void reload();
+    }, 1200);
   };
 
   const patchArticle = async (
@@ -576,6 +1112,140 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
     if (res.ok) {
       showToast("Article updated.");
       await reload();
+    }
+  };
+
+  const createStoryFromArticle = async (article: Article) => {
+    setStoryBusy(true);
+    setStoryResult(null);
+    setStoryError("");
+    try {
+      const res = await fetch("/api/admin/stories/from-article", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ articleId: article.id, storyMode: "evergreen" }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setStoryResult("success");
+        showToast(`Story created: ${data.story?.title || article.title}`);
+        setEditorStory(data.story);
+        setEditorStoryOpen(true);
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setStoryResult("error");
+        setStoryError(err.error || "Story creation failed.");
+        showToast("Story creation failed.");
+      }
+    } catch {
+      setStoryResult("error");
+      setStoryError("Network error creating story.");
+      showToast("Network error creating story.");
+    } finally {
+      setStoryBusy(false);
+    }
+  };
+
+  const openArchive = (id: string, title: string) => {
+    setPendingArchive({ id, title });
+  };
+
+  const confirmArchive = (id: string, title: string) => {
+    setArchiveBusy(true);
+
+    // Open deletion modal for archive operation — user must confirm before fetch starts
+    setDeleteTarget({ id, title, type: "article" });
+    setDeleteOperation("archive");
+    setDeleteModalOpen(true);
+    setDeleteResult(null);
+    setDeleteError("");
+    setDeleteProgress(0);
+    setDeleteBusy2(false);
+    setDeleteDependencyBlocked(false);
+  };
+
+  const openDelete = (id: string, title: string) => {
+    setPendingDelete({ id, title });
+  };
+
+  const confirmDelete = (id: string, title: string) => {
+    setDeleteBusy(true);
+
+    // Open deletion modal for delete operation — user must confirm before fetch starts
+    setDeleteTarget({ id, title, type: "article" });
+    setDeleteOperation("delete");
+    setDeleteModalOpen(true);
+    setDeleteResult(null);
+    setDeleteError("");
+    setDeleteProgress(0);
+    setDeleteBusy2(false);
+    setDeleteDependencyBlocked(false);
+  };
+
+  const executeDeleteOperation = async () => {
+    const target = deleteTarget;
+    const op = deleteOperation;
+    if (!target || !op || deleteBusy2) return;
+
+    setDeleteBusy2(true);
+
+    const stages =
+      op === "archive"
+        ? [
+            { progress: 25, label: "Preparing archive request" },
+            { progress: 50, label: "Updating article status" },
+            { progress: 75, label: "Confirming server response" },
+          ]
+        : [
+            { progress: 20, label: "Preparing deletion request" },
+            { progress: 45, label: "Marking article as deleted" },
+            { progress: 70, label: "Updating search index" },
+            { progress: 90, label: "Confirming server response" },
+          ];
+    let stageIdx = 0;
+
+    try {
+      const res = await fetch(`/api/admin/articles/${target.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify(op === "archive" ? { status: "archived" } : { isDeleted: true }),
+      });
+
+      while (stageIdx < stages.length) {
+        setDeleteProgress(stages[stageIdx].progress);
+        await new Promise((r) => setTimeout(r, 350));
+        stageIdx += 1;
+      }
+
+      if (res.ok) {
+        setDeleteResult("success");
+        setDeleteProgress(100);
+        setTimeout(() => {
+          setDeleteModalOpen(false);
+          setDeleteResult(null);
+          setDeleteProgress(0);
+          setDeleteTarget(null);
+          setDeleteOperation(null);
+          setDeleteBusy2(false);
+          setArchiveBusy(false);
+          setDeleteBusy(false);
+          showToast(op === "archive" ? "Article archived." : "Article deleted.");
+          void reload();
+        }, 800);
+      } else {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        setDeleteResult("error");
+        setDeleteError((err && err.error) || `Failed to ${op === "archive" ? "archive" : "delete"} article.`);
+        setDeleteBusy2(false);
+        setArchiveBusy(false);
+        setDeleteBusy(false);
+      }
+    } catch {
+      setDeleteResult("error");
+      setDeleteError(`Failed to ${op === "archive" ? "archive" : "delete"} article.`);
+      setDeleteBusy2(false);
+      setArchiveBusy(false);
+      setDeleteBusy(false);
     }
   };
 
@@ -596,30 +1266,118 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
     });
   }, [overview.articles, statusFilter, query]);
 
+  const sortedArticles = useMemo(() => {
+    return [...filteredArticles].sort((a, b) => {
+      let av: string | number;
+      let bv: string | number;
+      if (sortBy === "date") {
+        av = new Date(a.dateModified || a.createdAt || 0).getTime();
+        bv = new Date(b.dateModified || b.createdAt || 0).getTime();
+      } else if (sortBy === "views") {
+        av = a.views ?? 0;
+        bv = b.views ?? 0;
+      } else {
+        av = (a.title || "").toLowerCase();
+        bv = (b.title || "").toLowerCase();
+      }
+      if (sortDir === "asc") {
+        return av < bv ? -1 : av > bv ? 1 : 0;
+      }
+      return av > bv ? -1 : av < bv ? 1 : 0;
+    });
+  }, [filteredArticles, sortBy, sortDir]);
+
+  const totalPages = Math.max(1, Math.ceil(sortedArticles.length / pageSize));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const paginatedArticles = useMemo(() => {
+    const start = (safePage - 1) * pageSize;
+    return sortedArticles.slice(start, start + pageSize);
+  }, [sortedArticles, safePage, pageSize]);
+
   const activeCatSlug = overview.categories.find((c) => c.id === categoryId)?.slug || "india";
 
   return (
+    <>
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-      <form onSubmit={handleSubmit} className="xl:col-span-7 admin-card p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-lg font-bold">
-              {editingId ? "Edit Complete Article Dispatch" : "Complete Article Creation Studio"}
+      {editorModalOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/40 backdrop-blur-sm"
+          onClick={handleModalClose}
+          aria-hidden="true"
+        />
+      )}
+      <form
+        ref={editorFormRef}
+        onSubmit={handleSubmit}
+        className={
+          editorModalOpen
+            ? "cms2-editor-modal"
+            : editingId
+            ? "xl:col-span-7 admin-card p-6 space-y-4"
+            : "hidden"
+        }
+      >
+        <div className="cms2-editor-modal-head">
+          <div className="min-w-0 flex-1">
+            <h2 className="cms2-editor-modal-head-title">
+              {editingId ? "Edit Article" : "New Article"}
+              {formDirty && <span className="text-xs text-amber-600 ml-2 font-semibold">· Unsaved changes</span>}
             </h2>
-            <p className="text-xs text-slate-500">
-              Full editorial composition, media gallery, intelligence cards, Hindi translation & SEO.
+            <p className="cms2-editor-modal-head-sub">
+              Full editorial composition, media gallery, intelligence cards, Hindi translation &amp; SEO.
+              {` | ${wordCount} words`}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="cms2-editor-modal-tools">
+            {editorModalOpen && (
+              <button
+                type="button"
+                onClick={handleModalClose}
+                className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-600 transition"
+                aria-label="Close editor"
+              >
+                <X size={18} />
+              </button>
+            )}
+            <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg">
+              <button
+                type="button"
+                onClick={() => setCreationMode("manual")}
+                className={`px-2.5 py-1 rounded text-[10px] font-semibold transition ${
+                  creationMode === "manual" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Manual Editor
+              </button>
+              <button
+                type="button"
+                onClick={() => setCreationMode("import")}
+                className={`px-2.5 py-1 rounded text-[10px] font-semibold transition ${
+                  creationMode === "import" ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Paste & Import
+              </button>
+            </div>
             {editingId && (
               <button
                 type="button"
-                onClick={resetForm}
+                onClick={() => {
+                  resetForm();
+                  setEditorModalOpen(true);
+                }}
                 className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold"
               >
                 New Draft
               </button>
             )}
+            <button
+              type="button"
+              onClick={handlePreview}
+              className="px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 min-h-[38px]"
+            >
+              <Eye size={14} /> Preview Public Page
+            </button>
             <button
               type="button"
               disabled={aiBusy}
@@ -633,7 +1391,7 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
         </div>
 
         {/* 4 STUDIO TABS */}
-        <div className="flex flex-wrap gap-1.5 p-1 rounded-xl bg-slate-100 text-xs font-semibold">
+        <div className="cms2-editor-tabs" role="tablist" aria-label="Editor studio sections">
           {(
             [
               { id: "core", label: "1. Core & Body" },
@@ -645,40 +1403,156 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
             <button
               key={t.id}
               type="button"
+              role="tab"
+              aria-selected={studioTab === t.id}
               onClick={() => setStudioTab(t.id)}
-              className={`flex-1 min-w-[120px] py-2 px-3 rounded-lg transition ${
-                studioTab === t.id ? "bg-white text-[var(--admin-primary)] shadow-sm" : "text-slate-600 hover:text-slate-900"
-              }`}
+              className={`cms2-editor-tab ${studioTab === t.id ? "is-active" : ""}`}
             >
               {t.label}
             </button>
           ))}
         </div>
 
+        <div className="cms2-editor-modal-body">
+          {/* PASTE & IMPORT (shown when creationMode === "import") */}
+          {creationMode === "import" && (
+            <div className="cms2-import-pane">
+              <p className="cms2-import-intro">
+                Paste a complete article prepared externally. Recognised labelled sections (Title, Excerpt/Summary,
+                Content/Body, Key Highlights, Key Takeaways, Background, Why It Matters, What&apos;s Next, Category,
+                Tags, Author, SEO Title/Description, Sources, FAQ, Featured Image) are mapped into the existing fields.
+                Applying an import always creates a draft — it never publishes.
+              </p>
+              <div className="cms2-import-source">
+                <label className="cms2-import-source-label" htmlFor="paste-article-text">Article source text</label>
+                <textarea
+                  id="paste-article-text"
+                  value={pasteText}
+                  onChange={(e) => setPasteText(e.target.value)}
+                  rows={14}
+                  placeholder={"Title: ...\nExcerpt: ...\nContent:\n...\nKey Highlights:\n- ...\nCategory: ...\nTags: ..."}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-mono"
+                  aria-label="Paste complete article text"
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setImportResult(parsePastedArticle(pasteText))}
+                    className="px-3 py-2 rounded-lg bg-[#163C80] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <FileText size={13} /> Parse &amp; Map Article
+                  </button>
+                  <label className="px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                    <FileText size={13} /> Load .txt/.md file
+                    <input
+                      type="file"
+                      accept=".txt,.md,text/plain"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        try {
+                          setPasteText(await file.text());
+                        } catch {
+                          showToast("Could not read that file.");
+                        }
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+              {importResult && (
+                <div className="cms2-import-results">
+                  {importResult.errors.length > 0 && (
+                    <div className="p-3 rounded-xl border border-rose-200 bg-rose-50 text-xs space-y-1">
+                      {importResult.errors.map((err) => (
+                        <p key={err} className="text-rose-700 font-medium">{err}</p>
+                      ))}
+                    </div>
+                  )}
+                  {importResult.warnings.length > 0 && (
+                    <div className="p-3 rounded-xl border border-amber-200 bg-amber-50 text-xs space-y-1">
+                      {importResult.warnings.map((warn) => (
+                        <p key={warn} className="text-amber-800">{warn}</p>
+                      ))}
+                    </div>
+                  )}
+                  <div className="p-3 rounded-xl border border-slate-200 bg-slate-50 text-xs space-y-1">
+                    <p className="font-bold text-slate-800">
+                      Mapped fields: {importResult.mappedFields.length ? importResult.mappedFields.join(", ") : "none"}
+                    </p>
+                    <div className="cms2-import-mapped cms2-import-results-scroll max-h-[16rem]">
+                      {importResult.fields.title && <p><strong>Title:</strong> {importResult.fields.title}</p>}
+                      {importResult.fields.excerpt && <p><strong>Excerpt:</strong> {importResult.fields.excerpt}</p>}
+                      {importResult.fields.keyHighlights.length > 0 && (
+                        <p><strong>Key Highlights:</strong> {importResult.fields.keyHighlights.join(" · ")}</p>
+                      )}
+                      {importResult.fields.keyTakeaways.length > 0 && (
+                        <p><strong>Key Takeaways:</strong> {importResult.fields.keyTakeaways.join(" · ")}</p>
+                      )}
+                      {importResult.fields.categoryName && <p><strong>Category:</strong> {importResult.fields.categoryName}</p>}
+                      {importResult.fields.tags?.length && <p><strong>Tags:</strong> {importResult.fields.tags.join(", ")}</p>}
+                      {importResult.fields.authorName && <p><strong>Author:</strong> {importResult.fields.authorName}</p>}
+                      <p>
+                        <strong>Body paragraphs:</strong> {(importResult.fields.contentHtml.match(/<p>/g) || []).length}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={applyImportResult}
+                    className="px-3 py-2 rounded-lg bg-[#163C80] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    Apply Mapping to Manual Editor (as Draft)
+                  </button>
+                  <p className="text-[11px] text-slate-500">
+                    After applying, correct any field in the Manual Editor tabs before saving.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
         {/* TAB 1: CORE & BODY */}
         {studioTab === "core" && (
           <div className="space-y-3">
             <div className="flex gap-2">
-              <input
-                type="text"
-                required
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Enter authoritative headline *"
-                className="flex-1 rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-medium"
-              />
+              <div className="relative flex-1">
+                <input
+                  type="text"
+                  required
+                  value={title}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setTitle(v);
+                    setFormDirty(true);
+                    if (!slug.trim()) setSlug(slugFromTitle(v));
+                  }}
+                  placeholder="Enter authoritative headline *"
+                  className="flex-1 rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-medium focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
+                />
+                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-rose-500">*</span>
+              </div>
               <button
                 type="button"
                 disabled={dupBusy}
                 onClick={handleCheckDuplicates}
-                className="px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-[#163C80] hover:border-[#163C80] whitespace-nowrap shrink-0"
+                className="px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-[#163C80] hover:border-[#163C80] whitespace-nowrap shrink-0 focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] transition"
               >
                 {dupBusy ? "Checking..." : "Check Duplicates"}
               </button>
             </div>
+            {validationErrors.title && (
+              <p className="text-xs text-rose-600 font-medium flex items-center gap-1">
+                <AlertCircle size={12} /> {validationErrors.title}
+              </p>
+            )}
             {duplicateMatches.length > 0 && (
               <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs space-y-1">
-                <p className="font-bold text-amber-800">Potential Overlapping Coverage:</p>
+                <p className="font-bold text-amber-800 flex items-center gap-1">
+                  <AlertTriangle size={12} /> Potential Overlapping Coverage:
+                </p>
                 {duplicateMatches.map((m) => (
                   <p key={m.id} className="text-amber-900">
                     · <strong>{m.title}</strong> ({m.similarity}% · {m.reason})
@@ -687,107 +1561,157 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
               </div>
             )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input
-                type="text"
-                value={slug}
-                onChange={(e) => setSlug(e.target.value)}
-                placeholder="Custom URL slug (auto-generated if blank)"
-                className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-mono"
-              />
-              <input
-                type="text"
-                value={tagsText}
-                onChange={(e) => setTagsText(e.target.value)}
-                placeholder="Tags (comma separated, e.g. Parliament, Policy)"
-                className="rounded-lg border border-slate-200 px-3 py-2 text-xs"
-              />
+              <div className="relative">
+                <input
+                  type="text"
+                  value={slug}
+                  onChange={(e) => { setSlug(e.target.value); setFormDirty(true); }}
+                  placeholder="Custom URL slug (auto-generated if blank)"
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-mono focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
+                />
+                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-slate-400">optional</span>
+              </div>
+              {validationErrors.slug && (
+                <p className="text-xs text-rose-600 font-medium flex items-center gap-1">
+                  <AlertCircle size={12} /> {validationErrors.slug}
+                </p>
+              )}
+              <div className="relative">
+                <input
+                  type="text"
+                  value={tagsText}
+                  onChange={(e) => { setTagsText(e.target.value); setFormDirty(true); }}
+                  placeholder="Tags (comma separated, e.g. Parliament, Policy)"
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
+                />
+                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] text-slate-400">optional</span>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
-              <select
-                value={language}
-                onChange={(e) => setLanguage(e.target.value as SupportedLanguage)}
-                aria-label="Primary Language"
-                className="rounded-lg border border-slate-200 px-3 py-2 text-xs bg-slate-50 font-semibold"
-              >
-                {SUPPORTED_LANGUAGES.map((l) => (
-                  <option key={l.code} value={l.code}>
-                    Lang: {l.name}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={categoryId}
-                onChange={(e) => {
-                  setCategoryId(e.target.value);
-                  setSubcategoryId("");
-                }}
-                className="rounded-lg border border-slate-200 px-3 py-2 text-xs bg-slate-50"
-              >
-                {overview.categories.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.status})
-                  </option>
-                ))}
-              </select>
-              <select
-                value={subcategoryId}
-                onChange={(e) => setSubcategoryId(e.target.value)}
-                className="rounded-lg border border-slate-200 px-3 py-2 text-xs bg-slate-50"
-              >
-                <option value="">— Subcategory —</option>
-                {availableSubs.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-              <input
-                type="text"
-                value={authorName}
-                onChange={(e) => setAuthorName(e.target.value)}
-                placeholder="Byline / Reporter"
-                className="rounded-lg border border-slate-200 px-3 py-2 text-xs"
-              />
-              <select
-                value={status}
-                onChange={(e) => setStatus(e.target.value as typeof status)}
-                className="rounded-lg border border-slate-200 px-3 py-2 text-xs bg-slate-50 font-semibold"
-              >
-                <option value="approved">Publish Live (Approved)</option>
-                <option value="pending">Pending Review</option>
-                <option value="draft">Save as Draft</option>
-                <option value="archived">Archived</option>
-              </select>
+              <div className="relative">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  Language <span className="text-xs font-normal text-slate-400 ml-1">optional</span>
+                </label>
+                <select
+                  value={language}
+                  onChange={(e) => setLanguage(e.target.value as SupportedLanguage)}
+                  aria-label="Primary Language"
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs bg-slate-50 font-semibold focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
+                >
+                  {SUPPORTED_LANGUAGES.map((l) => (
+                    <option key={l.code} value={l.code}>
+                      Lang: {l.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="relative">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  Category <span className="text-rose-500 text-xs font-bold ml-1">*</span>
+                </label>
+                <select
+                  value={categoryId}
+                  onChange={(e) => {
+                    setCategoryId(e.target.value);
+                    setSubcategoryId("");
+                  }}
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs bg-slate-50 focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
+                >
+                  {overview.categories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.status})
+                    </option>
+                  ))}
+                </select>
+                {validationErrors.category && (
+                  <p className="text-xs text-rose-600 font-medium flex items-center gap-1 mt-1">
+                    <AlertCircle size={12} /> {validationErrors.category}
+                  </p>
+                )}
+              </div>
+              <div className="relative">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  Subcategory <span className="text-xs font-normal text-slate-400 ml-1">optional</span>
+                </label>
+                <select
+                  value={subcategoryId}
+                  onChange={(e) => setSubcategoryId(e.target.value)}
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs bg-slate-50 focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
+                >
+                  <option value="">— Subcategory —</option>
+                  {availableSubs.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="relative">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  Author <span className="text-xs font-normal text-slate-400 ml-1">optional</span>
+                </label>
+                <input
+                  type="text"
+                  value={authorName}
+                  onChange={(e) => setAuthorName(e.target.value)}
+                  placeholder="Byline / Reporter"
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
+                />
+              </div>
+              <div className="relative">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  Status <span className="text-xs font-normal text-slate-400 ml-1">optional</span>
+                </label>
+                <select
+                  value={status}
+                  onChange={(e) => setStatus(e.target.value as typeof status)}
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs bg-slate-50 font-semibold focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
+                >
+                  <option value="approved">Publish Live (Approved)</option>
+                  <option value="pending">Pending Review</option>
+                  <option value="draft">Save as Draft</option>
+                  <option value="archived">Archived</option>
+                </select>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <input
-                type="text"
-                required
-                value={excerpt}
-                onChange={(e) => setExcerpt(e.target.value)}
-                placeholder="Two-line newsroom deck / excerpt *"
-                className="rounded-lg border border-slate-200 px-3 py-2 text-xs"
-              />
-              <label className="text-[10px] font-semibold text-slate-500 flex flex-col gap-0.5">
-                <span>Publish Timestamp</span>
+              <div className="relative">
+                <input
+                  type="text"
+                  required
+                  value={excerpt}
+                  onChange={(e) => { setExcerpt(e.target.value); setFormDirty(true); }}
+                  placeholder="Two-line newsroom deck / excerpt *"
+                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
+                />
+                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-rose-500">*</span>
+              </div>
+              <div className="relative">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  Publish Timestamp
+                </label>
                 <input
                   type="datetime-local"
                   value={publishedAt}
                   onChange={(e) => setPublishedAt(e.target.value)}
-                  className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-mono text-slate-800"
+                  className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-mono text-slate-800 focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
                 />
-              </label>
-              <label className="text-[10px] font-semibold text-slate-500 flex flex-col gap-0.5">
-                <span>Scheduled Release (Optional)</span>
+                <p className="text-[10px] text-slate-400 mt-1">Stored in UTC · displayed in Asia/Kolkata</p>
+              </div>
+              <div className="relative">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  Scheduled Release
+                </label>
                 <input
                   type="datetime-local"
                   value={scheduledAt}
                   onChange={(e) => setScheduledAt(e.target.value)}
-                  className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-mono text-slate-800"
+                  className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-mono text-slate-800 focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
                 />
-              </label>
+                <p className="text-[10px] text-slate-400 mt-1">Optional · future scheduling</p>
+              </div>
             </div>
 
             <div className="space-y-1.5">
@@ -823,7 +1747,7 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
                 rows={9}
                 required
                 value={content}
-                onChange={(e) => setContent(e.target.value)}
+                onChange={(e) => { setContent(e.target.value); setFormDirty(true); }}
                 placeholder="Write or paste full formatted HTML/text dispatch *"
                 className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm font-sans"
               />
@@ -877,8 +1801,15 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
                 <input
                   type="text"
                   value={imageCredit}
-                  onChange={(e) => setImageCredit(e.target.value)}
+                  onChange={(e) => { setImageCredit(e.target.value); setFormDirty(true); }}
                   placeholder="Photo Credit (e.g. PTI / Bureau Photo)"
+                  className="rounded-lg border border-slate-200 bg-white px-3 py-2"
+                />
+                <input
+                  type="text"
+                  value={primaryImageCaption}
+                  onChange={(e) => { setPrimaryImageCaption(e.target.value); setFormDirty(true); }}
+                  placeholder="Image Caption (e.g. MT ORIS SOFI near Romanian coast)"
                   className="rounded-lg border border-slate-200 bg-white px-3 py-2"
                 />
               </div>
@@ -1501,63 +2432,129 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
           </div>
         )}
 
-        <button
-          type="submit"
-          className="w-full py-3 rounded-xl bg-[var(--admin-primary)] text-white text-sm font-semibold min-h-[44px]"
-        >
-          {editingId ? "Save Complete Article Updates" : "Publish Complete Article"}
-        </button>
+        </div>
+
+        <div className="cms2-editor-modal-foot">
+          <span className="cms2-editor-modal-foot-note">
+            {submitting ? "Saving your draft…" : "Unsaved changes stay in this tab until you save."}
+          </span>
+          <button
+            type="submit"
+            className="px-4 py-2.5 rounded-xl bg-[var(--admin-primary)] text-white text-sm font-semibold min-h-[44px] inline-flex items-center gap-2"
+          >
+            {editingId ? "Save Complete Article Updates" : "Publish Complete Article"}
+            {submitting ? " · Saving…" : null}
+          </button>
+        </div>
       </form>
 
-      <section className="xl:col-span-5 admin-card p-6 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-lg font-bold">Article Queue ({filteredArticles.length})</h2>
-          <div className="flex flex-wrap gap-1 bg-slate-100 p-1 rounded-lg">
+      <section className={`xl:col-span-5 admin-card p-5 sm:p-6 flex flex-col gap-4 ${editorModalOpen ? "hidden" : ""}`}>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h2 className="text-lg font-bold flex items-center gap-2">
+              Article Queue
+              <span className="cms2-badge text-[10px] bg-[var(--cms2-primary-soft)] text-[var(--cms2-primary-text)] border border-[var(--cms2-border)] rounded-full px-2 py-0.5">
+                {filteredArticles.length}
+              </span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Manage published, draft, and archived articles. Open an article to edit in the article creator.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              resetForm();
+              setEditorModalOpen(true);
+            }}
+            className="px-4 py-2 rounded-lg bg-[var(--admin-primary)] text-white text-sm font-semibold min-h-[44px] whitespace-nowrap inline-flex items-center gap-1.5"
+          >
+            <Plus size={14} /> New Article
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap gap-1 bg-slate-100 p-1 rounded-lg" role="group" aria-label="Filter by status">
             {(["all", "approved", "pending", "draft", "archived"] as const).map((st) => (
               <button
                 key={st}
                 type="button"
-                onClick={() => setStatusFilter(st)}
-                className={`px-2 py-1 rounded text-[11px] font-semibold capitalize ${
-                  statusFilter === st ? "bg-white text-slate-900 shadow-sm" : "text-slate-600"
+                onClick={() => { setStatusFilter(st); setPage(1); }}
+                aria-pressed={statusFilter === st}
+                className={`px-2.5 py-1 rounded text-[11px] font-semibold capitalize transition ${
+                  statusFilter === st ? "bg-white text-slate-900 shadow-sm" : "text-slate-600 hover:text-slate-900"
                 }`}
               >
                 {st}
               </button>
             ))}
           </div>
+          <div className="flex flex-wrap gap-1 bg-slate-100 p-1 rounded-lg" role="group" aria-label="Sort articles">
+            {(["date", "views", "title"] as const).map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => {
+                  setSortBy(s);
+                  setSortDir(s === sortBy && sortDir === "asc" ? "desc" : "desc");
+                  setPage(1);
+                }}
+                aria-pressed={sortBy === s}
+                className={`px-2.5 py-1 rounded text-[11px] font-semibold capitalize transition ${
+                  sortBy === s && sortDir === "desc"
+                    ? "bg-white text-slate-900 shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+          <div className="relative flex-1 min-w-[180px]">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter by headline, reporter, category..."
+              className="w-full rounded-lg border border-slate-200 pl-8 pr-3 py-2 text-xs"
+              aria-label="Search articles"
+            />
+          </div>
         </div>
 
-        <div className="relative">
-          <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter by headline, reporter, category..."
-            className="w-full rounded-lg border border-slate-200 pl-8 pr-3 py-2 text-xs"
-          />
-        </div>
-
-        <div className="space-y-3 max-h-[720px] overflow-y-auto pr-1">
-          {filteredArticles.map((art) => (
-            <div key={art.id} className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
-              <div className="flex items-center justify-between text-xs text-slate-500">
-                <span className="font-semibold text-[var(--admin-primary)]">
+        <div className="cms2-queue-list flex-1 min-h-0">
+          {paginatedArticles.map((art) => (
+            <div key={art.id} className="cms2-queue-item">
+              <div className="cms2-queue-item-top">
+                <span className="cms2-queue-item-meta">
                   {art.category?.name}
                   {art.subcategory ? ` / ${art.subcategory.name}` : ""} · {art.status.toUpperCase()}
+                  {art.breaking && <span className="ml-1.5 rounded bg-rose-100 px-1.5 py-0.5 text-[9px] font-bold text-rose-700">BREAKING</span>}
                 </span>
-                <span className="font-mono tabular-nums">{art.views.toLocaleString("en-IN")} views</span>
+                <span className="cms2-queue-item-views">{art.views.toLocaleString("en-IN")} views</span>
               </div>
-              <p className="text-sm font-semibold text-slate-900">{art.title}</p>
-              <p className="text-[11px] text-slate-500">By {art.authorName || "Newsroom Bureau"}</p>
-              <div className="flex flex-wrap gap-2 pt-1">
+              <p className="cms2-queue-item-title">{art.title}</p>
+              <p className="cms2-queue-item-byline">
+                By {art.authorName || "Newsroom Bureau"}
+                {art.publishedAt ? ` · ${safeDate(art.publishedAt)?.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })}` : ""}
+              </p>
+              <div className="cms2-queue-item-actions">
                 <button
                   type="button"
-                  onClick={() => loadForEdit(art)}
+                  onClick={() => {
+                    void openArticleEditor(art);
+                  }}
                   className="px-2.5 py-1 rounded border border-[var(--admin-primary)] text-[var(--admin-primary)] bg-white text-[11px] font-semibold inline-flex items-center gap-1"
                 >
                   <Edit3 size={11} /> Edit Full Story
+                </button>
+                <button
+                  type="button"
+                  onClick={() => createStoryFromArticle(art)}
+                  className="px-2.5 py-1 rounded border border-[#EA661B] text-[#EA661B] bg-[#EA661B]/10 text-[11px] font-semibold inline-flex items-center gap-1"
+                >
+                  <Share2 size={11} /> Create Story
                 </button>
                 <button
                   type="button"
@@ -1577,14 +2574,63 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
                 )}
                 <button
                   type="button"
-                  onClick={() => patchArticle(art.id, { isDeleted: true })}
-                  className="px-2.5 py-1 rounded border border-red-200 text-red-600 bg-white text-[11px] font-semibold ml-auto"
+                  onClick={() => confirmArchive(art.id, art.title)}
+                  className="px-2.5 py-1 rounded border border-amber-200 text-amber-700 bg-white text-[11px] font-semibold"
                 >
                   Archive
+                </button>
+                <button
+                  type="button"
+                  onClick={() => confirmDelete(art.id, art.title)}
+                  className="px-2.5 py-1 rounded border border-red-200 text-red-700 bg-white text-[11px] font-semibold ml-auto"
+                >
+                  Delete
                 </button>
               </div>
             </div>
           ))}
+          {paginatedArticles.length === 0 && (
+            <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-10 text-center">
+              <p className="text-sm font-semibold text-slate-700">No articles match this filter</p>
+              <p className="text-xs text-slate-500 mt-1">Try a different status, sort, or search term.</p>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--cms2-border)] pt-3">
+          <div className="flex items-center gap-2 text-[11px] text-slate-500">
+            <span>Page {safePage} of {totalPages}</span>
+            <span>·</span>
+            <span>{paginatedArticles.length} of {filteredArticles.length} shown</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setPage(Math.max(1, safePage - 1))}
+              disabled={safePage <= 1}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] font-semibold disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              Previous
+            </button>
+            <button
+              type="button"
+              onClick={() => setPage(Math.min(totalPages, safePage + 1))}
+              disabled={safePage >= totalPages}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] font-semibold disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              Next
+            </button>
+            <select
+              value={pageSize}
+              onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }}
+              className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-semibold"
+              aria-label="Articles per page"
+            >
+              {[10, 25, 50].map((n) => (
+                <option key={n} value={n}>{n} / page</option>
+              ))}
+            </select>
+          </div>
         </div>
       </section>
 
@@ -1592,18 +2638,19 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
         open={pickerTarget !== null}
         onClose={() => setPickerTarget(null)}
         onSelect={(asset) => {
+          const proxied = mediaProxyUrl(asset.url);
           if (pickerTarget === "primary") {
-            setImage(asset.url);
+            setImage(proxied);
             if (!primaryImageAlt) setPrimaryImageAlt(asset.altText || asset.title);
             if (!imageCredit) setImageCredit(asset.credit);
           } else if (pickerTarget === "gallery") {
-            setGalleryImages((prev) => [...prev, asset.url]);
+            setGalleryImages((prev) => [...prev, proxied]);
           } else if (pickerTarget === "story") {
-            setStoryImage(asset.url);
+            setStoryImage(proxied);
           } else if (pickerTarget === "banner") {
-            setBannerImage(asset.url);
+            setBannerImage(proxied);
           } else if (pickerTarget === "inline") {
-            setContent((prev) => `${prev}\n<figure><img src="${asset.url}" alt="${asset.altText || asset.title}" /><figcaption>${asset.credit}</figcaption></figure>`);
+            setContent((prev) => `${prev}\n<figure><img src="${proxied}" alt="${asset.altText || asset.title}" /><figcaption>${asset.credit}</figcaption></figure>`);
           }
           setPickerTarget(null);
         }}
@@ -1612,7 +2659,619 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
         initialAssets={overview.mediaAssets}
         defaultFolder="news"
       />
+      {closeConfirmOpen && (
+        <CmsUnsavedChangesDialog
+          open={closeConfirmOpen}
+          onClose={() => setCloseConfirmOpen(false)}
+          onDiscard={handleModalDiscard}
+          onSave={handleModalSaveAndClose}
+        />
+      )}
+
+      {/* ============ PUBLISHING MODAL ============ */}
+      {publishModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Publishing Article">
+          <div
+            className="w-full max-w-[640px] max-h-[90vh] bg-white border border-slate-200 shadow-2xl rounded-3xl overflow-hidden flex flex-col animate-in fade-in slide-in-from-bottom-4 duration-300"
+          >
+            {/* Header */}
+            <div className="bg-slate-900 text-white p-6 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-500/20 flex items-center justify-center text-emerald-400">
+                  <Send size={22} />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold leading-tight">Publishing Article</h3>
+                  <p className="text-xs text-emerald-200 mt-0.5">
+                    {publishScheduled ? "Scheduled publishing in progress…" : "Article is being published to the live site."}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (publishBusy) {
+                    setPublishError("Publishing is in progress. Please wait for completion before closing.");
+                    return;
+                  }
+                  setPublishModalOpen(false);
+                  setPublishResult(null);
+                  setPublishProgress(0);
+                  setPublishStage(null);
+                  setPublishError("");
+                }}
+                className="w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition"
+                aria-label="Close publishing modal"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="p-8 flex-1 overflow-y-auto">
+              {/* Publishing illustration */}
+              <div className="flex flex-col items-center justify-center mb-6 min-h-[200px]">
+                <div className="relative w-48 h-48 flex items-center justify-center">
+                  <div className="absolute inset-0 border-4 border-emerald-100 rounded-full" />
+                  <div className="absolute inset-0 border-4 border-emerald-500 rounded-full animate-spin" />
+                  <div className="relative z-10 flex items-center justify-center">
+                    <div className="w-16 h-16 bg-white rounded-full shadow-lg flex items-center justify-center text-emerald-600">
+                      <CheckCircle2 size={24} />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Current stage */}
+              <div className="text-center mb-6">
+                <p className="text-lg font-semibold text-slate-900">
+                  {publishStage === "saving" ? "Saving article" :
+                   publishStage === "validating" ? "Validating content & required fields" :
+                   publishStage === "processing" ? "Processing publishing request" :
+                   publishStage === "publishing" ? "Publishing article" :
+                   publishStage === "confirming" ? "Confirming server response" :
+                   "Preparing publication"}
+                </p>
+                <p className="text-sm text-slate-500 mt-1">
+                  {publishScheduled ? "Scheduled publish will go live at the set time." : "Your article will be visible to readers once published."}
+                </p>
+              </div>
+
+              {/* Progress bar */}
+              <div className="w-full bg-slate-100 rounded-xl h-3 mb-8 overflow-hidden border border-slate-200">
+                <div
+                  className="h-full bg-gradient-to-r from-emerald-500 to-emerald-400 rounded-xl transition-all duration-500 ease-out"
+                  style={{ width: `${Math.min(100, publishProgress)}%` }}
+                />
+              </div>
+
+              {/* Stage detail chips */}
+              <div className="grid grid-cols-2 gap-3 mb-6">
+                {[
+                  { label: "Article", value: title || "Untitled" },
+                  { label: publishScheduled ? "Schedule" : "Status", value: publishScheduled ? new Date(scheduledAt || 0).toLocaleString() : status },
+                ].map((item) => (
+                  <div key={item.label} className="bg-slate-50 rounded-xl p-3 border border-slate-100">
+                    <p className="text-xs text-slate-500 uppercase font-semibold">{item.label}</p>
+                    <p className="text-sm font-medium text-slate-900 mt-0.5 truncate">{item.value}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Footer */}
+            {publishResult === "success" ? (
+              <div className="bg-emerald-50 border border-emerald-100 rounded-2xl p-6 text-center">
+                <div className="w-16 h-16 bg-emerald-100 rounded-full flex items-center justify-center mx-auto mb-4 text-emerald-600">
+                  <CheckCircle2 size={32} />
+                </div>
+                <h4 className="text-xl font-bold text-slate-900 mb-1">Published Successfully</h4>
+                <p className="text-sm text-emerald-700 mb-6">
+                  {publishScheduled ? "Your article has been scheduled for publication." : "Your article is now live on the site."}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPublishModalOpen(false);
+                    setPublishResult(null);
+                    setPublishProgress(0);
+                    setPublishStage(null);
+                    setPublishError("");
+                  }}
+                  className="w-full py-3 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 transition"
+                >
+                  Close & Continue
+                </button>
+              </div>
+            ) : publishResult === "error" ? (
+              <div className="bg-rose-50 border border-rose-100 rounded-2xl p-6 text-center">
+                <div className="w-16 h-16 bg-rose-100 rounded-full flex items-center justify-center mx-auto mb-4 text-rose-600">
+                  <ShieldAlert size={32} />
+                </div>
+                <h4 className="text-xl font-bold text-slate-900 mb-1">Publish Failed</h4>
+                <p className="text-sm text-rose-700 mb-4">{publishError || "The server did not confirm publication."}</p>
+                <div className="flex flex-col sm:flex-row gap-3 justify-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleSubmit({ preventDefault: () => {} } as React.FormEvent);
+                    }}
+                    className="flex-1 py-3 rounded-xl bg-white border border-rose-200 text-rose-700 font-semibold hover:bg-rose-50 transition"
+                  >
+                    Retry Publish
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPublishModalOpen(false);
+                      setPublishResult(null);
+                      setPublishProgress(0);
+                      setPublishStage(null);
+                      setPublishError("");
+                    }}
+                    className="flex-1 py-3 rounded-xl bg-slate-100 text-slate-700 font-semibold hover:bg-slate-200 transition"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={publishBusy}
+                onClick={() => {
+                  if (publishBusy) {
+                    setPublishError("Publishing is in progress. Please wait for completion.");
+                    return;
+                  }
+                  setPublishModalOpen(false);
+                  setPublishResult(null);
+                  setPublishProgress(0);
+                  setPublishStage(null);
+                  setPublishError("");
+                }}
+                className={`w-full py-3 rounded-xl ${publishBusy ? "bg-slate-200 text-slate-400 cursor-not-allowed" : "bg-slate-900 text-white font-semibold hover:bg-slate-800 transition"}`}
+              >
+                {publishBusy ? "Publishing in progress…" : "Close Publishing Modal"}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ============ UPLOADING MODAL ============ */}
+      {uploadModalOpen && (
+        <div className="fixed inset-0 z-50 bg-blue-900/30 backdrop-blur-sm flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Uploading Media">
+          <div
+            className="w-full max-w-[640px] max-h-[90vh] bg-white border border-blue-100 shadow-2xl rounded-3xl overflow-hidden flex flex-col animate-in fade-in slide-in-from-right-4 duration-300"
+          >
+            {/* Header */}
+            <div className="bg-blue-600 text-white p-6 border-b border-blue-400 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-blue-400/20 flex items-center justify-center text-blue-300">
+                  <Upload size={22} />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold leading-tight">Uploading Media</h3>
+                  <p className="text-xs text-blue-100 mt-0.5">File is being uploaded to the Media Library (R2).</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (uploadBusy) {
+                    setUploadError("Upload is in progress. Please wait for completion before closing.");
+                    return;
+                  }
+                  setUploadModalOpen(false);
+                  setUploadResult(null);
+                  setUploadProgress(0);
+                  setUploadFileName("");
+                  setUploadFileSize(0);
+                  setUploadThumbnail(null);
+                  setUploadTarget(null);
+                  setUploadSpeed("");
+                  setUploadTimeRemaining("");
+                  setUploadError("");
+                }}
+                className="w-9 h-9 rounded-lg bg-white/20 hover:bg-white/30 flex items-center justify-center text-white transition"
+                aria-label="Close upload modal"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="p-8 flex-1 overflow-y-auto">
+              {/* Upload illustration */}
+              <div className="flex flex-col items-center justify-center mb-6 min-h-[200px]">
+                <div className="relative w-48 h-48 flex items-center justify-center">
+                  <div className="absolute inset-0 border-4 border-blue-100 rounded-full" />
+                  <div className="absolute inset-0 border-4 border-blue-400 rounded-full animate-spin reverse" />
+                  <div className="relative z-10 flex items-center justify-center">
+                    <div className="w-16 h-16 bg-white rounded-full shadow-lg flex items-center justify-center text-blue-600">
+                      <CloudUpload size={24} />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* File info */}
+              {uploadThumbnail && (
+                <div className="flex items-center gap-4 mb-6 bg-slate-50 rounded-2xl p-4 border border-slate-100">
+                  <img src={uploadThumbnail} alt={uploadFileName} className="w-20 h-20 rounded-xl object-cover border border-slate-200" />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-semibold text-slate-900 truncate" title={uploadFileName}>{uploadFileName}</p>
+                    <p className="text-xs text-slate-500">
+                      {(uploadFileSize / 1024 / 1024).toFixed(2)} MB
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Current state */}
+              <div className="text-center mb-6">
+                <p className="text-lg font-semibold text-slate-900">
+                  {uploadResult === "uploading" || uploadBusy ? "Uploading file…" :
+                   uploadResult === "processing" ? "Processing upload…" :
+                   uploadResult === "success" ? "Upload Complete" :
+                   "Ready to Upload"}
+                </p>
+                {uploadSpeed && (
+                  <p className="text-xs text-blue-600 mt-1 font-mono">{uploadSpeed} · {uploadTimeRemaining}</p>
+                )}
+              </div>
+
+              {/* Progress bar */}
+              <div className="w-full bg-slate-100 rounded-xl h-3 mb-8 overflow-hidden border border-slate-200">
+                <div
+                  className="h-full bg-gradient-to-r from-blue-500 to-blue-300 rounded-xl transition-all duration-300"
+                  style={{ width: `${Math.min(100, uploadProgress)}%` }}
+                />
+              </div>
+
+              {/* Upload detail */}
+              <div className="grid grid-cols-2 gap-3 mb-6">
+                <div className="bg-slate-50 rounded-xl p-3 border border-slate-100">
+                  <p className="text-xs text-slate-500 uppercase font-semibold">Target</p>
+                  <p className="text-sm font-medium text-slate-900 capitalize">{uploadTarget || "Media Library"}</p>
+                </div>
+                <div className="bg-slate-50 rounded-xl p-3 border border-slate-100">
+                  <p className="text-xs text-slate-500 uppercase font-semibold">State</p>
+                  <p className="text-sm font-medium text-slate-900">
+                    {uploadResult === "success" ? "Completed" :
+                     uploadResult === "error" ? "Failed" :
+                     uploadBusy ? "In Progress" : "Pending"}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Footer */}
+            {uploadResult === "success" ? (
+              <div className="bg-blue-50 border border-blue-100 rounded-2xl p-6 text-center">
+                <div className="w-16 h-16 bg-blue-100 rounded-full flex items-center justify-center mx-auto mb-4 text-blue-600">
+                  <CheckCircle2 size={32} />
+                </div>
+                <h4 className="text-xl font-bold text-slate-900 mb-1">Upload Complete</h4>
+                <p className="text-sm text-blue-700 mb-6">
+                  {uploadFileName} has been uploaded to the Media Library and R2 storage is confirmed.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUploadModalOpen(false);
+                    setUploadResult(null);
+                    setUploadProgress(0);
+                    setUploadFileName("");
+                    setUploadFileSize(0);
+                    setUploadThumbnail(null);
+                    setUploadTarget(null);
+                    setUploadSpeed("");
+                    setUploadTimeRemaining("");
+                    setUploadError("");
+                  }}
+                  className="w-full py-3 rounded-xl bg-blue-600 text-white font-semibold hover:bg-blue-700 transition"
+                >
+                  Close & Continue
+                </button>
+              </div>
+            ) : uploadResult === "error" ? (
+              <div className="bg-rose-50 border border-rose-100 rounded-2xl p-6 text-center">
+                <div className="w-16 h-16 bg-rose-100 rounded-full flex items-center justify-center mx-auto mb-4 text-rose-600">
+                  <ShieldAlert size={32} />
+                </div>
+                <h4 className="text-xl font-bold text-slate-900 mb-1">Upload Failed</h4>
+                <p className="text-sm text-rose-700 mb-4">{uploadError || "The upload did not complete successfully."}</p>
+                <div className="flex flex-col sm:flex-row gap-3 justify-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      retryUpload();
+                    }}
+                    className="flex-1 py-3 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700 transition"
+                  >
+                    Retry Upload
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUploadModalOpen(false);
+                      setUploadResult(null);
+                      setUploadProgress(0);
+                      setUploadFileName("");
+                      setUploadFileSize(0);
+                      setUploadThumbnail(null);
+                      setUploadTarget(null);
+                      setUploadSpeed("");
+                      setUploadTimeRemaining("");
+                      setUploadError("");
+                    }}
+                    className="flex-1 py-3 rounded-xl bg-slate-100 text-slate-700 font-semibold hover:bg-slate-200 transition"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={uploadBusy}
+                onClick={() => {
+                  if (uploadBusy) {
+                    setUploadError("Upload is in progress. Please wait for completion.");
+                    return;
+                  }
+                  setUploadModalOpen(false);
+                  setUploadResult(null);
+                  setUploadProgress(0);
+                  setUploadFileName("");
+                  setUploadFileSize(0);
+                  setUploadThumbnail(null);
+                  setUploadTarget(null);
+                  setUploadSpeed("");
+                  setUploadTimeRemaining("");
+                  setUploadError("");
+                }}
+                className={`w-full py-3 rounded-xl ${uploadBusy ? "bg-slate-200 text-slate-400 cursor-not-allowed" : "bg-blue-600 text-white font-semibold hover:bg-blue-700 transition"}`}
+              >
+                {uploadBusy ? "Upload in progress…" : "Close Upload Modal"}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ============ DELETING MODAL ============ */}
+      {deleteModalOpen && (
+        <div className="fixed inset-0 z-50 bg-rose-900/30 backdrop-blur-sm flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Deleting Article">
+          <div
+            className="w-full max-w-[640px] max-h-[90vh] bg-white border border-rose-100 shadow-2xl rounded-3xl overflow-hidden flex flex-col animate-in fade-in slide-in-from-top-4 duration-300"
+          >
+            {/* Header */}
+            <div className="bg-rose-600 text-white p-6 border-b border-rose-400 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-400/20 flex items-center justify-center text-rose-300">
+                  <Trash2 size={22} />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold leading-tight">Deleting Article</h3>
+                  <p className="text-xs text-rose-100 mt-0.5">The selected article will be permanently removed.</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (deleteBusy2) {
+                    setDeleteError("Deletion is in progress. Please wait for completion before closing.");
+                    return;
+                  }
+                  setDeleteModalOpen(false);
+                  setDeleteResult(null);
+                  setDeleteProgress(0);
+                  setDeleteTarget(null);
+                  setDeleteError("");
+                  setDeleteDependencyBlocked(false);
+                }}
+                className="w-9 h-9 rounded-lg bg-white/20 hover:bg-white/30 flex items-center justify-center text-white transition"
+                aria-label="Close delete modal"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="p-8 flex-1 overflow-y-auto">
+              {/* Deletion illustration */}
+              <div className="flex flex-col items-center justify-center mb-6 min-h-[200px]">
+                <div className="relative w-48 h-48 flex items-center justify-center">
+                  <div className="absolute inset-0 border-4 border-rose-100 rounded-full" />
+                  <div className="absolute inset-0 border-4 border-rose-400 rounded-full animate-pulse" />
+                  <div className="relative z-10 flex items-center justify-center">
+                    <div className="w-16 h-16 bg-white rounded-full shadow-lg flex items-center justify-center text-rose-600">
+                      <Trash2 size={24} />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Target info */}
+              <div className="bg-rose-50 rounded-2xl p-6 border border-rose-100 mb-6">
+                <p className="text-xs text-rose-600 uppercase font-semibold mb-2">Article Being Deleted</p>
+                <p className="text-lg font-semibold text-slate-900 break-all">{deleteTarget?.title || "Unknown article"}</p>
+                <p className="text-xs text-slate-500 mt-1">
+                  ID: {deleteTarget?.id || "—"} &nbsp;·&nbsp; Type: {deleteTarget?.type?.toUpperCase() || "ARTICLE"}
+                </p>
+              </div>
+
+              {/* Dependency warning */}
+              {deleteDependencyBlocked && (
+                <div className="bg-amber-50 border border-amber-100 rounded-2xl p-5 mb-6">
+                  <div className="flex items-start gap-3 mb-3">
+                    <ShieldAlert className="w-5 h-5 text-amber-600 mt-0.5" />
+                    <p className="text-sm text-amber-800 font-medium">This item is in use and cannot be deleted.</p>
+                  </div>
+                  <p className="text-sm text-amber-700">
+                    One or more published articles reference this media or article. Remove those references first, or use Archive instead.
+                  </p>
+                </div>
+              )}
+
+              {/* Current state */}
+              <div className="text-center mb-6">
+                <p className="text-lg font-semibold text-slate-900">
+                  {deleteResult === "success" ? "Deleted Successfully" :
+                   deleteResult === "error" ? "Deletion Failed" :
+                   deleteBusy2 ? "Deleting…" : "Confirm Deletion"}
+                </p>
+              </div>
+
+              {/* Progress bar */}
+              <div className="w-full bg-slate-100 rounded-xl h-3 mb-8 overflow-hidden border border-slate-200">
+                <div
+                  className="h-full bg-gradient-to-r from-rose-500 to-rose-300 rounded-xl transition-all duration-500"
+                  style={{ width: `${Math.min(100, deleteProgress)}%` }}
+                />
+              </div>
+
+              {/* Deletion detail */}
+              <div className="grid grid-cols-2 gap-3 mb-6">
+                <div className="bg-slate-50 rounded-xl p-3 border border-slate-100">
+                  <p className="text-xs text-slate-500 uppercase font-semibold">Action</p>
+                  <p className="text-sm font-medium text-slate-900 capitalize">Permanent Delete</p>
+                </div>
+                <div className="bg-slate-50 rounded-xl p-3 border border-slate-100">
+                  <p className="text-xs text-slate-500 uppercase font-semibold">Method</p>
+                  <p className="text-sm font-medium text-slate-900">isDeleted: true</p>
+                </div>
+              </div>
+            </div>
+
+            {/* Footer */}
+            {deleteResult === "success" ? (
+              <div className="bg-rose-50 border border-rose-100 rounded-2xl p-6 text-center">
+                <div className="w-16 h-16 bg-rose-100 rounded-full flex items-center justify-center mx-auto mb-4 text-rose-600">
+                  <CheckCircle2 size={32} />
+                </div>
+                <h4 className="text-xl font-bold text-slate-900 mb-1">Deleted Successfully</h4>
+                <p className="text-sm text-rose-700 mb-6">
+                  The article has been permanently removed from the database.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteModalOpen(false);
+                    setDeleteResult(null);
+                    setDeleteProgress(0);
+                    setDeleteTarget(null);
+                    setDeleteError("");
+                    setDeleteDependencyBlocked(false);
+                  }}
+                  className="w-full py-3 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700 transition"
+                >
+                  Close & Continue
+                </button>
+              </div>
+            ) : deleteResult === "error" ? (
+              <div className="bg-rose-50 border border-rose-100 rounded-2xl p-6 text-center">
+                <div className="w-16 h-16 bg-rose-100 rounded-full flex items-center justify-center mx-auto mb-4 text-rose-600">
+                  <ShieldAlert size={32} />
+                </div>
+                <h4 className="text-xl font-bold text-slate-900 mb-1">Deletion Failed</h4>
+                <p className="text-sm text-rose-700 mb-4">{deleteError || "The deletion could not be completed."}</p>
+                <div className="flex flex-col sm:flex-row gap-3 justify-center">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteResult(null);
+                      setDeleteError("");
+                      setDeleteProgress(0);
+                      setDeleteModalOpen(true);
+                    }}
+                    className="flex-1 py-3 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700 transition"
+                  >
+                    Retry Delete
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteModalOpen(false);
+                      setDeleteResult(null);
+                      setDeleteProgress(0);
+                      setDeleteTarget(null);
+                      setDeleteError("");
+                      setDeleteDependencyBlocked(false);
+                    }}
+                    className="flex-1 py-3 rounded-xl bg-slate-100 text-slate-700 font-semibold hover:bg-slate-200 transition"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : deleteBusy2 ? (
+              <div className="bg-slate-50 rounded-2xl p-6 text-center border border-slate-100">
+                <div className="flex items-center justify-center gap-3 mb-4">
+                  <Loader2 className="w-5 h-5 text-slate-500 animate-spin" />
+                  <p className="text-sm text-slate-600 font-medium">Deletion in progress…</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (deleteBusy2) {
+                      setDeleteError("Deletion is in progress. Please wait for server confirmation before closing.");
+                      return;
+                    }
+                    setDeleteModalOpen(false);
+                    setDeleteResult(null);
+                    setDeleteProgress(0);
+                    setDeleteTarget(null);
+                    setDeleteError("");
+                    setDeleteDependencyBlocked(false);
+                  }}
+                  className="w-full py-3 rounded-xl bg-slate-200 text-slate-400 font-semibold cursor-not-allowed"
+                >
+                  Wait for Completion
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-col sm:flex-row gap-3 justify-center pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteModalOpen(false);
+                    setDeleteResult(null);
+                    setDeleteProgress(0);
+                    setDeleteTarget(null);
+                    setDeleteError("");
+                    setDeleteDependencyBlocked(false);
+                  }}
+                  className="flex-1 py-3 rounded-xl bg-slate-100 text-slate-700 font-semibold hover:bg-slate-200 transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    executeDeleteOperation();
+                  }}
+                  className="flex-1 py-3 rounded-xl bg-rose-600 text-white font-semibold hover:bg-rose-700 transition"
+                >
+                  Confirm Delete
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
+    <StoryEditorModal
+      story={editorStory}
+      isOpen={editorStoryOpen}
+      onClose={handleStoryEditorClose}
+      onSave={handleStoryEditorSave}
+      onPublish={handleStoryEditorPublish}
+    />
+    </>
   );
 }
 
@@ -1768,8 +3427,8 @@ export function BreakingTrendingModule({ overview, token, showToast, reload }: M
               </button>
             </div>
           </div>
-        ))}
-      </div>
+          ))}
+        </div>
       </section>
     </div>
   );
@@ -1988,8 +3647,8 @@ export function LiveCoverageModule({ overview, token, showToast, reload }: Modul
                   <p className="text-xs text-slate-600">{u.content}</p>
                 </div>
               ))}
-            </div>
-          </section>
+        </div>
+      </section>
         </div>
       </div>
     </div>
@@ -3814,6 +5473,8 @@ export function StoriesMagazineModule({
   const [magTitle, setMagTitle] = useState("");
   const [magIssue, setMagIssue] = useState("Vol. 5 · Issue 01");
   const [magHeadline, setMagHeadline] = useState("");
+  const [editingStory, setEditingStory] = useState<NewsStory | null>(null);
+  const [editorOpen, setEditorOpen] = useState(false);
 
   const handleGenerateStory = async () => {
     if (!articleId) return;
@@ -3825,13 +5486,38 @@ export function StoriesMagazineModule({
         body: JSON.stringify({ articleId, storyMode }),
       });
       if (res.ok) {
-        showToast("5-slide Insta story deck published.");
-        await reload();
+        const data = await res.json();
+        setEditingStory(data.story);
+        setEditorOpen(true);
+        showToast("Story created — open editor to design and save.");
       } else {
         showToast("Story generation failed.");
       }
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleSaveStory = async (story: NewsStory) => {
+    const res = await fetch(`/api/admin/stories/${story.id}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify(story),
+    });
+    if (res.ok) {
+      showToast("Story draft saved.");
+      await reload();
+    }
+  };
+
+  const handlePublishStory = async (story: NewsStory) => {
+    const res = await fetch(`/api/admin/stories/${story.id}/publish`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      showToast("Story published.");
+      await reload();
     }
   };
 
@@ -3878,6 +5564,7 @@ export function StoriesMagazineModule({
   };
 
   return (
+    <>
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       <section className="lg:col-span-5 admin-card p-6 space-y-4">
         <h2 className="text-lg font-bold">1-Click Gemini Story Builder</h2>
@@ -3977,19 +5664,39 @@ export function StoriesMagazineModule({
                   </button>
                 </div>
                 <p className="text-sm font-semibold">{st.title}</p>
-                <button
-                  type="button"
-                  onClick={() => openStory(idx >= 0 ? idx : 0)}
-                  className="text-xs font-semibold text-[var(--admin-primary)] hover:underline"
-                >
-                  Preview Full Screen →
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingStory(st);
+                      setEditorOpen(true);
+                    }}
+                    className="text-xs font-semibold text-[var(--admin-primary)] hover:underline flex items-center gap-1"
+                  >
+                    <Pencil size={12} /> Edit Story
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openStory(idx >= 0 ? idx : 0)}
+                    className="text-xs font-semibold text-[var(--admin-primary)] hover:underline"
+                  >
+                    Preview Full Screen →
+                  </button>
+                </div>
               </div>
             );
           })}
         </div>
       </section>
     </div>
+    <StoryEditorModal
+      story={editingStory}
+      isOpen={editorOpen}
+      onClose={() => setEditorOpen(false)}
+      onSave={handleSaveStory}
+      onPublish={handlePublishStory}
+    />
+    </>
   );
 }
 
@@ -4753,6 +6460,8 @@ export function NewsletterGrievanceModule({ overview, token, showToast, reload }
   const [subject, setSubject] = useState("");
   const [previewText, setPreviewText] = useState("");
   const [bodyHtml, setBodyHtml] = useState("");
+  const [pendingRemoveEmail, setPendingRemoveEmail] = useState<string | null>(null);
+  const [pendingSend, setPendingSend] = useState(false);
 
   const addSubscriber = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -4769,6 +6478,13 @@ export function NewsletterGrievanceModule({ overview, token, showToast, reload }
   };
 
   const removeSubscriber = async (email: string) => {
+    setPendingRemoveEmail(email);
+  };
+
+  const confirmRemoveSubscriber = async () => {
+    const email = pendingRemoveEmail;
+    if (!email) return;
+    setPendingRemoveEmail(null);
     const res = await fetch("/api/admin/newsletter/subscribers", {
       method: "DELETE",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
@@ -4777,6 +6493,8 @@ export function NewsletterGrievanceModule({ overview, token, showToast, reload }
     if (res.ok) {
       showToast("Subscriber removed.");
       await reload();
+    } else {
+      showToast("Failed to remove subscriber.");
     }
   };
 
@@ -4793,11 +6511,16 @@ export function NewsletterGrievanceModule({ overview, token, showToast, reload }
 
   const sendCampaign = async (e: React.FormEvent) => {
     e.preventDefault();
+    setPendingSend(true);
+  };
+
+  const confirmSendCampaign = async () => {
     const res = await fetch("/api/admin/newsletter/campaigns", {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ subject, previewText, bodyHtml }),
     });
+    setPendingSend(false);
     if (res.ok) {
       setSubject("");
       setPreviewText("");
@@ -4956,6 +6679,34 @@ export function NewsletterGrievanceModule({ overview, token, showToast, reload }
           </div>
         )}
       </section>
+
+      {pendingRemoveEmail && (
+        <CmsConfirmDialog
+          open={!!pendingRemoveEmail}
+          onClose={() => setPendingRemoveEmail(null)}
+          onConfirm={confirmRemoveSubscriber}
+          title="Remove Subscriber?"
+          description={`Remove “${pendingRemoveEmail}” from the newsletter list? This cannot be undone.`}
+          confirmLabel="Remove"
+          cancelLabel="Cancel"
+          variant="warning"
+          loading={false}
+        />
+      )}
+
+      {pendingSend && (
+        <CmsConfirmDialog
+          open={pendingSend}
+          onClose={() => setPendingSend(false)}
+          onConfirm={confirmSendCampaign}
+          title="Send Campaign?"
+          description={`Dispatch the editorial briefing to ${overview.newsletterEmails.length} subscribers?`}
+          confirmLabel="Send"
+          cancelLabel="Cancel"
+          variant="success"
+          loading={false}
+        />
+      )}
     </div>
   );
 }
@@ -5243,3 +6994,223 @@ export function SeoAndMigratorModule({ overview, token, showToast, reload }: Mod
 
 // Keep unused icon import clean if needed
 export { Plus };
+
+// ============================================================================
+// 13. SUBSCRIPTION PLAN MANAGEMENT
+// ============================================================================
+export function SubscriptionPlansModule({ overview, token, showToast, reload }: ModuleCtxProps) {
+  const [plans, setPlans] = useState<{ id: string; planCode: string; name: string; description: string; priceInr: number; billingInterval: "month" | "year"; durationDays: number; entitlements: string[]; isActive: boolean; sortOrder: number }[]>([]);
+  const [busyPlan, setBusyPlan] = useState<string | null>(null);
+
+  useEffect(() => {
+    const overviewPlans = (overview as unknown as { subscriptionPlans?: typeof plans }).subscriptionPlans;
+    if (Array.isArray(overviewPlans)) setPlans(overviewPlans);
+    (async () => {
+      try {
+        const res = await fetch("/api/admin/subscriptions/plans", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await res.json();
+        if (res.ok) {
+          const plansData = (data as { plans?: typeof plans }).plans;
+          if (Array.isArray(plansData)) setPlans(plansData);
+        }
+      } catch {
+        showToast("Failed to load subscription plans.");
+      }
+    })();
+  }, [overview, token, showToast]);
+
+  return (
+    <div className="space-y-6">
+      <div className="admin-card p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-bold">Subscription Plans</h2>
+            <p className="text-xs text-slate-500">Configure paid membership plans.</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => showToast("Plan creation UI coming soon.")}
+            disabled={busyPlan !== null}
+            className="rounded-lg bg-[var(--admin-primary)] text-white px-4 py-2 text-xs font-semibold hover:opacity-90 disabled:opacity-50"
+          >
+            Add Plan
+          </button>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
+                <th className="py-2.5 pr-4">Plan</th>
+                <th className="py-2.5 pr-4">Price</th>
+                <th className="py-2.5 pr-4">Interval</th>
+                <th className="py-2.5 pr-4">Status</th>
+                <th className="py-2.5 pr-4">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {[...plans].sort((a, b) => a.sortOrder - b.sortOrder).map((plan) => (
+                <tr key={plan.id}>
+                  <td className="py-3 pr-4">
+                    <div className="font-medium">{plan.name}</div>
+                    <div className="text-xs text-slate-500">{plan.planCode}</div>
+                    <div className="text-xs text-slate-400">{plan.description}</div>
+                  </td>
+                  <td className="py-3 pr-4 font-mono tabular-nums">
+                    {plan.priceInr === 0 ? "Free" : `₹${plan.priceInr.toLocaleString("en-IN")}`}
+                  </td>
+                  <td className="py-3 pr-4 text-xs">{plan.billingInterval}</td>
+                  <td className="py-3 pr-4">
+                    <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${plan.isActive ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-slate-200 bg-slate-100 text-slate-500"}`}>
+                      {plan.isActive ? "Active" : "Inactive"}
+                    </span>
+                  </td>
+                  <td className="py-3 pr-4">
+                    <button
+                      type="button"
+                      onClick={() => togglePlanActive(plan)}
+                      disabled={busyPlan !== null}
+                      className="rounded-lg border border-slate-200 px-2 py-1.5 text-xs text-amber-700 hover:bg-amber-50 disabled:opacity-50"
+                    >
+                      {plan.isActive ? "Deactivate" : "Activate"}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              {plans.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="py-6 text-center text-xs text-slate-500">
+                    No subscription plans configured.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+
+  function togglePlanActive(plan: { id: string; isActive: boolean }) {
+    setBusyPlan(plan.id);
+    fetch(`/api/admin/subscriptions/plans/${plan.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ isActive: !plan.isActive }),
+    })
+      .then((res) => {
+        if (res.ok) {
+          showToast(`Plan ${plan.isActive ? "deactivated" : "activated"}.`);
+          void reload();
+        } else {
+          showToast("Failed to toggle plan.");
+        }
+      })
+      .catch(() => showToast("Failed to toggle plan."))
+      .finally(() => setBusyPlan(null));
+  }
+}
+
+// ============================================================================
+// 14. AI WRITING STUDIO
+// ============================================================================
+export function AIWritingStudioModule({ overview, token, showToast, reload }: ModuleCtxProps) {
+  const [activeTab, setActiveTab] = useState<"generate" | "history" | "settings">("generate");
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleGenerate = async () => {
+    setIsGenerating(true);
+    setError(null);
+    setResult(null);
+    try {
+      const res = await fetch("/api/admin/ai/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ provider: "cloudflare", model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", taskType: "article_draft", params: {} }),
+      });
+      const json = (await res.json().catch(() => ({}))) as { error?: string; result?: unknown };
+      if (!res.ok) {
+        throw new Error(json.error || "Generation failed");
+      }
+      const resultObj = json.result as { text?: string } | string | null | undefined;
+      const resultText = typeof resultObj === "string" ? resultObj : resultObj?.text;
+      setResult(resultText || JSON.stringify(json, null, 2));
+      showToast("Content generated successfully.");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Generation failed";
+      setError(message);
+      showToast(`Error: ${message}`);
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#8B5CF6] to-[#EC4899] flex items-center justify-center">
+            <Bot size={20} className="text-white" />
+          </div>
+          <div>
+            <h2 className="text-lg font-bold">AI Writing Studio</h2>
+            <p className="text-xs text-slate-500">AI-assisted content creation for NationPath editors</p>
+          </div>
+        </div>
+        <div className="flex gap-2">
+          <select
+            value={activeTab}
+            onChange={(e) => setActiveTab(e.target.value as "generate" | "history" | "settings")}
+            className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium"
+          >
+            <option value="generate">Generate</option>
+            <option value="history">History</option>
+            <option value="settings">Settings</option>
+          </select>
+        </div>
+      </div>
+      {activeTab === "generate" && (
+        <div className="admin-card p-6 space-y-4">
+          <div className="space-y-3">
+            <label className="block text-[11px] text-slate-500 mb-1">Topic / Headline</label>
+            <input type="text" className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs" placeholder="Enter topic..." />
+          </div>
+          <div className="space-y-3">
+            <label className="block text-[11px] text-slate-500 mb-1">Source Material</label>
+            <textarea rows={4} className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs" placeholder="Paste source material..." />
+          </div>
+          <button
+            type="button"
+            onClick={handleGenerate}
+            disabled={isGenerating}
+            className="flex-1 py-3 rounded-xl bg-[#8B5CF6] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 min-h-[42px] disabled:opacity-50"
+          >
+            {isGenerating ? (<><Loader2 size={16} className="animate-spin" /> Generating...</>) : (<>Generate with AI</>)}
+          </button>
+          {error && <div className="admin-card p-4 border-red-200 bg-red-50 text-xs text-red-700"><strong>Error:</strong> {error}</div>}
+          {result && (
+            <div className="admin-card p-4 space-y-3">
+              <h3 className="font-semibold text-sm">Generated Output</h3>
+              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 max-h-96 overflow-y-auto text-xs font-mono whitespace-pre-wrap">{result}</div>
+            </div>
+          )}
+        </div>
+      )}
+      {activeTab === "history" && (
+        <div className="admin-card p-4">
+          <h3 className="font-semibold text-sm mb-3">Generation History</h3>
+          <p className="text-slate-500 text-sm py-8 text-center">No generations yet</p>
+        </div>
+      )}
+      {activeTab === "settings" && (
+        <div className="admin-card p-4">
+          <h3 className="font-semibold text-sm mb-3">AI Provider Status</h3>
+          <p className="text-xs text-slate-500">Configure CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_AI_API_TOKEN in Cloudflare dashboard.</p>
+        </div>
+      )}
+    </div>
+  );
+}

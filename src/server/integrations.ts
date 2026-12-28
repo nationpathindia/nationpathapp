@@ -236,9 +236,21 @@ export async function sendFcmBreakingBroadcast(params: {
 // ============================================================================
 // CLOUDFLARE R2 MEDIA STORAGE (AWS SIGV4 OVER HTTPS)
 // ============================================================================
+export function r2AccountIdCandidates(): string[] {
+  // R2_ACCOUNT_ID is the primary setting, but some environments only carry
+  // the account ID under CLOUDFLARE_ACCOUNT_ID (the name .env.example and
+  // the Workers AI config use). A wrong/stale ID in either variable makes
+  // Cloudflare reject the TLS handshake for the unknown-tenant SNI host,
+  // so uploads try each distinct candidate until one succeeds.
+  const ids = [process.env.R2_ACCOUNT_ID?.trim(), process.env.CLOUDFLARE_ACCOUNT_ID?.trim()].filter(
+    (v): v is string => Boolean(v)
+  );
+  return [...new Set(ids)];
+}
+
 export function isR2Configured(): boolean {
   return Boolean(
-    process.env.R2_ACCOUNT_ID?.trim() &&
+    r2AccountIdCandidates().length &&
       process.env.R2_ACCESS_KEY_ID?.trim() &&
       process.env.R2_SECRET_ACCESS_KEY?.trim() &&
       process.env.R2_BUCKET_NAME?.trim()
@@ -253,21 +265,16 @@ function sha256Hex(data: Buffer | string): string {
   return crypto.createHash("sha256").update(data).digest("hex");
 }
 
-export async function uploadBufferToR2(
+async function uploadBufferToR2WithAccount(
+  accountId: string,
   keyPath: string,
   buffer: Buffer,
-  contentType: string
+  contentType: string,
+  accessKeyId: string,
+  secretAccessKey: string,
+  bucket: string,
+  publicBase: string
 ): Promise<{ url?: string; error?: string }> {
-  const accountId = process.env.R2_ACCOUNT_ID?.trim();
-  const accessKeyId = process.env.R2_ACCESS_KEY_ID?.trim();
-  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY?.trim();
-  const bucket = process.env.R2_BUCKET_NAME?.trim();
-  const publicBase = (process.env.R2_PUBLIC_URL?.trim() || "https://media.nationpathindia.com").replace(/\/+$/, "");
-
-  if (!accountId || !accessKeyId || !secretAccessKey || !bucket) {
-    return { error: "Cloudflare R2 credentials are not configured." };
-  }
-
   const cleanKey = keyPath.replace(/^\/+/, "");
   const host = `${accountId}.r2.cloudflarestorage.com`;
   const canonicalUri = `/${encodeURIComponent(bucket)}/${cleanKey.split("/").map(encodeURIComponent).join("/")}`;
@@ -315,6 +322,7 @@ export async function uploadBufferToR2(
   try {
     const res = await fetch(`https://${host}${canonicalUri}`, {
       method: "PUT",
+      signal: AbortSignal.timeout(15000),
       headers: {
         "Content-Type": contentType,
         "x-amz-content-sha256": payloadHash,
@@ -333,6 +341,204 @@ export async function uploadBufferToR2(
   }
 }
 
+export async function uploadBufferToR2(
+  keyPath: string,
+  buffer: Buffer,
+  contentType: string
+): Promise<{ url?: string; error?: string }> {
+  const accessKeyId = process.env.R2_ACCESS_KEY_ID?.trim();
+  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY?.trim();
+  const bucket = process.env.R2_BUCKET_NAME?.trim();
+  const publicBase = (process.env.R2_PUBLIC_URL?.trim() || "https://media.nationpathindia.com").replace(/\/+$/, "");
+  const candidates = r2AccountIdCandidates();
+
+  if (!candidates.length || !accessKeyId || !secretAccessKey || !bucket) {
+    return { error: "Cloudflare R2 credentials are not configured." };
+  }
+
+  let lastError = "R2 upload failed";
+  for (const accountId of candidates) {
+    const res = await uploadBufferToR2WithAccount(
+      accountId,
+      keyPath,
+      buffer,
+      contentType,
+      accessKeyId,
+      secretAccessKey,
+      bucket,
+      publicBase
+    );
+    if (res.url) return res;
+    lastError = res.error || lastError;
+  }
+  return { error: lastError };
+}
+
+async function deleteObjectFromR2WithAccount(
+  accountId: string,
+  keyPath: string,
+  accessKeyId: string,
+  secretAccessKey: string,
+  bucket: string
+): Promise<{ ok?: boolean; error?: string }> {
+  const cleanKey = keyPath.replace(/^\/+/, "");
+  const host = `${accountId}.r2.cloudflarestorage.com`;
+  const canonicalUri = `/${encodeURIComponent(bucket)}/${cleanKey.split("/").map(encodeURIComponent).join("/")}`;
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const region = "auto";
+  const service = "s3";
+  const payloadHash = sha256Hex("");
+
+  const canonicalHeaders =
+    `host:${host}\n` +
+    `x-amz-content-sha256:${payloadHash}\n` +
+    `x-amz-date:${amzDate}\n`;
+  const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
+
+  const canonicalRequest = [
+    "DELETE",
+    canonicalUri,
+    "",
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join("\n");
+
+  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    amzDate,
+    credentialScope,
+    sha256Hex(canonicalRequest),
+  ].join("\n");
+
+  const kDate = hmacSha256(`AWS4${secretAccessKey}`, dateStamp);
+  const kRegion = hmacSha256(kDate, region);
+  const kService = hmacSha256(kRegion, service);
+  const kSigning = hmacSha256(kService, "aws4_request");
+  const signature = crypto.createHmac("sha256", kSigning).update(stringToSign, "utf8").digest("hex");
+
+  const authorization =
+    `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${credentialScope}, ` +
+    `SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+  try {
+    const res = await fetch(`https://${host}${canonicalUri}`, {
+      method: "DELETE",
+      signal: AbortSignal.timeout(15000),
+      headers: {
+        "x-amz-content-sha256": payloadHash,
+        "x-amz-date": amzDate,
+        Authorization: authorization,
+      },
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      return { error: `R2 DELETE failed (${res.status}): ${errText.slice(0, 140)}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "R2 delete failed" };
+  }
+}
+
+export async function getObjectFromR2(
+  keyPath: string
+): Promise<{ ok?: boolean; status?: number; contentType?: string; body?: ArrayBuffer; error?: string }> {
+  const accessKeyId = process.env.R2_ACCESS_KEY_ID?.trim();
+  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY?.trim();
+  const bucket = process.env.R2_BUCKET_NAME?.trim();
+  const candidates = r2AccountIdCandidates();
+
+  if (!candidates.length || !accessKeyId || !secretAccessKey || !bucket) {
+    return { error: "Cloudflare R2 credentials are not configured." };
+  }
+
+  const cleanKey = keyPath.replace(/^\/+/, "");
+  let lastError = "R2 GET failed";
+  for (const accountId of candidates) {
+    const host = `${accountId}.r2.cloudflarestorage.com`;
+    const canonicalUri = `/${encodeURIComponent(bucket)}/${cleanKey.split("/").map(encodeURIComponent).join("/")}`;
+    const now = new Date();
+    const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+    const dateStamp = amzDate.slice(0, 8);
+    const region = "auto";
+    const service = "s3";
+    const emptyHash = sha256Hex("");
+    const canonicalHeaders =
+      `host:${host}\n` +
+      `x-amz-content-sha256:${emptyHash}\n` +
+      `x-amz-date:${amzDate}\n`;
+    const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
+    const canonicalRequest = ["GET", canonicalUri, "", canonicalHeaders, signedHeaders, emptyHash].join("\n");
+    const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+    const stringToSign = ["AWS4-HMAC-SHA256", amzDate, credentialScope, sha256Hex(canonicalRequest)].join("\n");
+    const kDate = hmacSha256(`AWS4${secretAccessKey}`, dateStamp);
+    const kRegion = hmacSha256(kDate, region);
+    const kService = hmacSha256(kRegion, service);
+    const kSigning = hmacSha256(kService, "aws4_request");
+    const signature = crypto.createHmac("sha256", kSigning).update(stringToSign, "utf8").digest("hex");
+    const authorization =
+      `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${credentialScope}, ` +
+      `SignedHeaders=${signedHeaders}, Signature=${signature}`;
+    try {
+      const res = await fetch(`https://${host}${canonicalUri}`, {
+        method: "GET",
+        signal: AbortSignal.timeout(15000),
+        headers: {
+          "x-amz-content-sha256": emptyHash,
+          "x-amz-date": amzDate,
+          Authorization: authorization,
+        },
+      });
+      if (res.ok) {
+        return {
+          ok: true,
+          status: res.status,
+          contentType: res.headers.get("content-type") || undefined,
+          body: await res.arrayBuffer(),
+        };
+      }
+      lastError = `R2 GET failed (${res.status})`;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : "R2 GET failed";
+    }
+  }
+  return { error: lastError };
+}
+
+// Delete a single object from the configured R2 bucket via the
+// S3-compatible API (Express/local-dev parity with the Worker R2 binding).
+// Tries each configured account-ID candidate like the upload path does.
+export async function deleteObjectFromR2(
+  keyPath: string
+): Promise<{ ok?: boolean; error?: string }> {
+  const accessKeyId = process.env.R2_ACCESS_KEY_ID?.trim();
+  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY?.trim();
+  const bucket = process.env.R2_BUCKET_NAME?.trim();
+  const candidates = r2AccountIdCandidates();
+
+  if (!candidates.length || !accessKeyId || !secretAccessKey || !bucket) {
+    return { error: "Cloudflare R2 credentials are not configured." };
+  }
+
+  let lastError = "R2 delete failed";
+  for (const accountId of candidates) {
+    const res = await deleteObjectFromR2WithAccount(
+      accountId,
+      keyPath,
+      accessKeyId,
+      secretAccessKey,
+      bucket
+    );
+    if (res.ok) return res;
+    lastError = res.error || lastError;
+  }
+  return { error: lastError };
+}
+
 // ============================================================================
 // SAFE MEDIA UPLOAD (CLOUDFLARE R2 -> SUPABASE STORAGE -> CONFINED LOCAL)
 // ============================================================================
@@ -348,24 +554,25 @@ export async function storeBufferToMediaStorage(
   supabase: SupabaseClient<any, "cms", any> | null,
   folder = "media"
 ): Promise<{ url: string; storage: "r2" | "supabase" | "local" }> {
-  const ext = ALLOWED_MIME_EXT[mime.toLowerCase()];
+  const normalizedMime = mime.toLowerCase() === "image/jpg" ? "image/jpeg" : mime.toLowerCase();
+  const ext = ALLOWED_MIME_EXT[normalizedMime];
   if (!ext) throw new Error("Unsupported image MIME type.");
-  if (buffer.length === 0 || buffer.length > 4 * 1024 * 1024) {
-    throw new Error("Image file size must be between 1 byte and 4 MB.");
+  if (buffer.length === 0 || buffer.length > 8 * 1024 * 1024) {
+    throw new Error("Image file size must be between 1 byte and 8 MB. Large phone photos are compressed automatically by the editor before upload.");
   }
 
   const safeFolder = folder.replace(/[^a-z0-9_-]/gi, "") || "media";
   const filename = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
 
   if (isR2Configured()) {
-    const r2Res = await uploadBufferToR2(`${safeFolder}/${filename}`, buffer, mime);
+    const r2Res = await uploadBufferToR2(`${safeFolder}/${filename}`, buffer, normalizedMime);
     if (r2Res.url) {
       return { url: r2Res.url, storage: "r2" };
     }
   }
 
   if (supabase) {
-    const uploaded = await uploadMediaToSupabaseStorage(supabase, filename, buffer, mime);
+    const uploaded = await uploadMediaToSupabaseStorage(supabase, filename, buffer, normalizedMime);
     if (uploaded.url) {
       return { url: uploaded.url, storage: "supabase" };
     }
@@ -385,16 +592,38 @@ export async function storeBufferToMediaStorage(
 export async function storeUploadedMedia(
   dataUrl: string,
   supabase: SupabaseClient<any, "cms", any> | null,
-  folder = "media"
-): Promise<{ url: string; storage: "r2" | "supabase" | "local" }> {
-  const match = dataUrl.match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
+  folder = "media",
+  derivativeDataUrl?: string
+): Promise<{ url: string; storage: "r2" | "supabase" | "local"; masterUrl?: string; derivativeUrl?: string }> {
+  // Some browsers/cameras report JPEG files as image/jpg; normalize to
+  // image/jpeg so legitimate photos are not rejected on MIME spelling.
+  const match = dataUrl.match(/^data:(image\/(?:png|jpe?g|webp));base64,([A-Za-z0-9+/=\s]+)$/i);
   if (!match) {
     throw new Error("Only PNG, JPEG, or WEBP base64 image uploads are accepted.");
   }
-  const mime = match[1].toLowerCase();
+  const mime = match[1].toLowerCase() === "image/jpg" ? "image/jpeg" : match[1].toLowerCase();
   const base64Clean = match[2].replace(/\s+/g, "");
   const buffer = Buffer.from(base64Clean, "base64");
-  return storeBufferToMediaStorage(buffer, mime, supabase, folder);
+  const master = await storeBufferToMediaStorage(buffer, mime, supabase, folder);
+  // Optional optimized WebP derivative (generated client-side from the same
+  // master). The master is always preserved; when a valid derivative is
+  // supplied it becomes the public delivery URL. A malformed derivative
+  // never fails the upload — the master alone remains a valid asset.
+  if (derivativeDataUrl) {
+    const dMatch = derivativeDataUrl.match(/^data:image\/webp;base64,([A-Za-z0-9+/=\s]+)$/i);
+    if (dMatch) {
+      try {
+        const dBuffer = Buffer.from(dMatch[1].replace(/\s+/g, ""), "base64");
+        if (dBuffer.length > 0 && dBuffer.length <= 8 * 1024 * 1024) {
+          const deriv = await storeBufferToMediaStorage(dBuffer, "image/webp", supabase, folder);
+          return { url: deriv.url, storage: deriv.storage, masterUrl: master.url, derivativeUrl: deriv.url };
+        }
+      } catch {
+        // fall through to master-only delivery
+      }
+    }
+  }
+  return master;
 }
 
 const ALLOWED_STOCK_IMAGE_HOSTS = new Set([

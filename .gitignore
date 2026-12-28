@@ -10,3 +10,14 @@ coverage/
 .env*
 !.env.example
 
+# Local secrets and environment files
+.dev.vars
+.env.local
+.env.production*
+.env.production.local*
+
+# Local-only directory — excluded from Git and Cloudflare deployment
+local-only/
+r2/
+r2-release/
+

@@ -14,7 +14,10 @@ import {
   X,
 } from "lucide-react";
 import { getLocalizedArticleText, useApp } from "../context/AppContext";
+import { safeDate } from "../utils/seo";
 import { DynamicAdSlot } from "./AdSlotRenderer";
+import { AdsterraDisplayBanner } from "./AdsterraLoader";
+import { NpSkeleton, NpSkeletonHero, NpSkeletonLine } from "./NpSkeleton";
 import type { Article, ElectionRecord, Poll } from "../../shared/types";
 
 const HOME_ZODIAC_SIGNS = [
@@ -37,13 +40,21 @@ export function ArticleImageFallback({
   alt,
   categoryName,
   className = "w-full h-56",
+  eager = false,
+  style,
 }: {
   src?: string;
   alt: string;
   categoryName?: string;
   className?: string;
+  eager?: boolean;
+  style?: React.CSSProperties;
 }) {
   const [errored, setErrored] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+
+  const reducedMotion =
+    typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   if (src && !errored) {
     return (
@@ -51,8 +62,17 @@ export function ArticleImageFallback({
         src={src}
         alt={alt}
         referrerPolicy="no-referrer"
+        loading={eager ? "eager" : "lazy"}
+        decoding="async"
+        fetchPriority={eager ? "high" : "low"}
+        onLoad={() => setLoaded(true)}
         onError={() => setErrored(true)}
-        className={`${className} object-cover`}
+        style={style}
+        className={`${className} object-cover ${
+          reducedMotion
+            ? "opacity-100"
+            : "transition-opacity duration-300 ease-out " + (loaded ? "opacity-100" : "opacity-0")
+        }`}
       />
     );
   }
@@ -72,16 +92,33 @@ export function ArticleImageFallback({
 }
 
 export function PollWidget({ poll }: { poll: Poll }) {
-  const { showToast } = useApp();
+  const { showToast, token, user } = useApp();
   const [localPoll, setLocalPoll] = useState<Poll>(poll);
   const [votedOptionId, setVotedOptionId] = useState<string | null>(null);
+
+  // Persistent voter ID for anonymous visitors (stored in localStorage).
+  // Authenticated users are identified by their JWT (user.id).
+  const [voterId, setVoterId] = useState<string | null>(null);
+  useEffect(() => {
+    if (user?.id) { setVoterId(user.id); return; }
+    try {
+      const existing = localStorage.getItem("np_poll_voter_id");
+      if (existing) { setVoterId(existing); return; }
+      const generated = `vp-${crypto.randomUUID().slice(0, 12)}`;
+      localStorage.setItem("np_poll_voter_id", generated);
+      setVoterId(generated);
+    } catch {}
+  }, [user]);
 
   const vote = async (optionId: string) => {
     if (votedOptionId) return;
     setVotedOptionId(optionId);
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    else if (voterId) headers["X-Voter-Id"] = voterId;
     const res = await fetch(`/api/polls/${localPoll.id}/vote`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({ optionId }),
     });
     if (res.ok) {
@@ -142,7 +179,7 @@ export function PollWidget({ poll }: { poll: Poll }) {
 }
 
 export function NewsHomePage() {
-  const { data, loading, navigate, openStory, searchQuery, setSearchQuery, preferredLang } = useApp();
+  const { data, loading, navigate, openStory, searchQuery, setSearchQuery, preferredLang, bootstrapError, refreshData } = useApp();
   const [cityWeather, setCityWeather] = useState("New Delhi");
 
   // Server-backed paginated archive & search across all 2,858+ articles
@@ -165,8 +202,13 @@ export function NewsHomePage() {
 
   useEffect(() => {
     let active = true;
-    fetch("/api/elections")
-      .then((res) => (res.ok ? res.json() : null))
+    fetch("/api/elections?summary=1")
+      .then((res) => {
+        if (!res.ok) return null;
+        const ct = res.headers.get("content-type") || "";
+        if (!ct.includes("application/json")) return null;
+        return res.json();
+      })
       .then((json) => {
         if (!active || !json?.elections?.length) return;
         const list: ElectionRecord[] = json.elections;
@@ -198,7 +240,12 @@ export function NewsHomePage() {
     const timer = window.setTimeout(() => {
       setLoadingSearch(true);
       fetch(`/api/news/articles?q=${encodeURIComponent(trimmedQuery)}&page=1&limit=24`)
-        .then((res) => (res.ok ? res.json() : null))
+        .then((res) => {
+          if (!res.ok) return null;
+          const ct = res.headers.get("content-type") || "";
+          if (!ct.includes("application/json")) return null;
+          return res.json();
+        })
         .then((json) => {
           if (!active || !json) return;
           setRemoteSearchResults(json.articles || []);
@@ -224,6 +271,11 @@ export function NewsHomePage() {
       const nextPage = archivePage + 1;
       const res = await fetch(`/api/news/articles?page=${nextPage}&limit=16`);
       if (res.ok) {
+        const ct = res.headers.get("content-type") || "";
+        if (!ct.includes("application/json")) {
+          setLoadingArchive(false);
+          return;
+        }
         const json = await res.json();
         const incoming: Article[] = json.articles || [];
         setArchiveExtra((prev) => {
@@ -238,14 +290,50 @@ export function NewsHomePage() {
     }
   };
 
-  if (loading || !data) {
+  if (loading) {
     return (
       <main className="news-container py-10 space-y-8">
-        <div className="h-20 bg-[#E7DFD2]/50 rounded-xl animate-pulse" />
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-          <div className="lg:col-span-8 h-96 bg-[#E7DFD2]/50 rounded-xl animate-pulse" />
-          <div className="lg:col-span-4 h-96 bg-[#E7DFD2]/50 rounded-xl animate-pulse" />
+        <div className="space-y-3">
+          <NpSkeletonLine width="70%" className="h-5" />
+          <NpSkeletonLine width="45%" className="h-4 mt-2" />
         </div>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+          <NpSkeletonHero className="lg:col-span-8 h-96 rounded-xl" />
+          <NpSkeleton className="lg:col-span-4 h-96 rounded-xl" />
+        </div>
+      </main>
+    );
+  }
+
+  if (!data) {
+    return (
+      <main className="news-container py-20 text-center space-y-5 max-w-2xl mx-auto">
+        {bootstrapError ? (
+          <>
+            <p className="text-xs font-bold uppercase tracking-[0.2em] text-[#EA661B]">
+              Unable to load dispatches
+            </p>
+            <p className="text-sm text-[#5f6368]">{bootstrapError}</p>
+            <button
+              type="button"
+              onClick={() => refreshData()}
+              className="px-5 py-2.5 rounded-lg bg-[#163C80] text-white text-sm font-semibold hover:bg-[#234E9A]"
+            >
+              Retry
+            </button>
+          </>
+        ) : (
+          <>
+            <p className="text-sm text-[#5f6368]">No headlines available.</p>
+            <button
+              type="button"
+              onClick={() => refreshData()}
+              className="px-4 py-2 rounded-lg bg-[#163C80] text-white text-xs font-semibold"
+            >
+              Reload
+            </button>
+          </>
+        )}
       </main>
     );
   }
@@ -269,8 +357,8 @@ export function NewsHomePage() {
 
   const hero = filteredArticles[0] || null;
   const heroLoc = hero ? getLocalizedArticleText(hero, preferredLang) : null;
-  const wireHeadlines = filteredArticles.slice(1, 5);
-  const featureGrid = filteredArticles.slice(5, 9);
+  const wireHeadlines = filteredArticles.slice(1, 8);
+  const featureGrid = filteredArticles.slice(8, 12);
 
   // Merge base latest slice + paginated archive rows without duplicates
   const baseLatest = filteredArticles.slice(9, 21);
@@ -279,14 +367,14 @@ export function NewsHomePage() {
     ? filteredArticles.slice(5)
     : [...baseLatest, ...archiveExtra.filter((a) => !baseLatestIds.has(a.id))];
 
-  const topStories = data.articles.slice(1, 5);
-  const trendingNews = data.articles.filter((a) => a.featured || a.breaking).slice(0, 4);
-  const editorials = data.editorials.length
-    ? data.editorials
-    : data.articles.filter((a) => a.isEditorial || a.isEditorsPick).slice(0, 4);
-  const liveEvent = data.liveEvents[0] || null;
+  const topStories = (data.articles || []).slice(1, 8);
+  const trendingNews = (data.articles || []).filter((a) => a.featured || a.breaking).slice(0, 4);
+  const editorials = (data.editorials || []).length
+    ? (data.editorials || [])
+    : (data.articles || []).filter((a) => a.isEditorial || a.isEditorsPick).slice(0, 4);
+  const liveEvent = (data.liveEvents || [])[0] || null;
   const latestMagazine = data.magazines?.[0] || null;
-  const totalArchiveCount = data.totalApprovedCount ?? data.articles.length;
+  const totalArchiveCount = data.totalApprovedCount ?? (data.articles || []).length;
 
   const openArticle = (a: Article) => {
     navigate(`/news/${a.category?.slug || "india"}/${a.slug}`);
@@ -297,9 +385,11 @@ export function NewsHomePage() {
       {/* TOP AD SLOT: H01 Desktop/Tablet & M01 Mobile */}
       <DynamicAdSlot code="H01" section="homepage" pagePath="/" className="hidden md:flex justify-center" />
       <DynamicAdSlot code="M01" section="homepage" pagePath="/" className="md:hidden flex justify-center" />
+      <AdsterraDisplayBanner unitId="adsterra-banner-728x90" />
+      <AdsterraDisplayBanner unitId="adsterra-banner-320x50" />
 
       {/* INSTA-TYPE VISUAL NEWS STORIES TRAY */}
-      {data.stories.length > 0 && (
+      {(data.stories || []).length > 0 && (
         <section aria-label="Visual News Stories" className="min-w-0">
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-xs font-semibold uppercase tracking-[0.18em] text-[#8B6A25]">
@@ -472,6 +562,7 @@ export function NewsHomePage() {
                       alt={hero.primaryImageAlt || heroLoc.title}
                       categoryName={hero.category?.name}
                       className="w-full h-full news-img-zoom"
+                      eager
                     />
                   </div>
                   <div className="p-5 sm:p-6 space-y-3 flex-1 flex flex-col justify-between">
@@ -542,7 +633,7 @@ export function NewsHomePage() {
                                 </span>
                                 <span aria-hidden="true">·</span>
                                 <span>
-                                  {new Date(art.publishedAt).toLocaleDateString("en-IN", {
+                                  {safeDate(art.publishedAt)?.toLocaleDateString("en-IN", {
                                     day: "numeric",
                                     month: "short",
                                   })}
@@ -593,7 +684,7 @@ export function NewsHomePage() {
           <DynamicAdSlot code="H03" section="homepage" pagePath="/" className="hidden md:flex justify-center" />
 
           {/* BREAKING SPOTLIGHT & LIVE COVERAGE CENTER */}
-          {(liveEvent || data.breakingTicker.length > 0) && (
+          {(liveEvent || (data.breakingTicker || []).length > 0) && (
             <section className="rounded-xl bg-[#0b1220] text-white p-5 sm:p-7 border border-white/10 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div className="flex items-center gap-2.5">
@@ -637,9 +728,9 @@ export function NewsHomePage() {
                   </div>
                 </>
               )}
-              {data.breakingTicker.length > 0 && (
+              {(data.breakingTicker || []).length > 0 && (
                 <div className="border-t border-white/10 pt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {data.breakingTicker.slice(0, 2).map((b) => {
+                  {(data.breakingTicker || []).slice(0, 2).map((b) => {
                     const bLoc = getLocalizedArticleText(b, preferredLang);
                     return (
                       <button
@@ -1034,7 +1125,7 @@ export function NewsHomePage() {
                       <div className="space-y-1">
                         <div className="text-xs text-[#5f6368]">
                           <span className="font-semibold text-[#163C80]">{art.category?.name}</span> ·{" "}
-                          {new Date(art.publishedAt).toLocaleDateString("en-IN", {
+                          {safeDate(art.publishedAt)?.toLocaleDateString("en-IN", {
                             day: "numeric",
                             month: "short",
                           })}
@@ -1279,7 +1370,7 @@ export function NewsHomePage() {
               Most Read Stories
             </h3>
             <div className="space-y-4">
-              {data.mostRead.map((art, i) => {
+              {(data.mostRead || []).map((art, i) => {
                 const loc = getLocalizedArticleText(art, preferredLang);
                 return (
                   <button
@@ -1405,7 +1496,7 @@ export function NewsHomePage() {
               className="rounded-2xl border border-[#D4AF37]/20 bg-white/75 p-2.5 text-center hover:bg-[#D4AF37]/10 transition flex flex-col items-center gap-1.5"
             >
               <img
-                src={`/zodiac/${z.slug}.png`}
+                src={`/zodiac/${z.slug}.webp`}
                 alt={z.label}
                 className="w-11 h-11 rounded-xl object-cover border border-[#D4AF37]/30"
               />
@@ -1476,11 +1567,18 @@ export function NewsHomePage() {
               className="group rounded-xl border border-blue-200 bg-white overflow-hidden text-left hover:border-[#2563EB] hover:shadow-md transition flex flex-col"
             >
               <div className="aspect-[16/9] w-full overflow-hidden bg-blue-50">
-                <img
-                  src={card.img}
-                  alt={card.title}
-                  className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
-                />
+                <picture className="block h-full w-full">
+                  <source srcSet={card.img.replace(/\.jpg$/, ".webp")} type="image/webp" />
+                  <img
+                    src={card.img}
+                    alt={card.title}
+                    loading="lazy"
+                    decoding="async"
+                    width={1200}
+                    height={670}
+                    className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                  />
+                </picture>
               </div>
               <div className="p-4 space-y-1">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-[#2563EB]">
