@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { useApp } from "../context/AppContext";
-import { DynamicAdSlot } from "./AdSlotRenderer";
+import { Breadcrumbs } from "./Breadcrumbs";
 import { ElectionMap } from "./elections/ElectionMap";
 import type { ElectionConstituencyResult, ElectionRecord } from "../../shared/types";
 
@@ -309,6 +309,7 @@ export function ElectionsPage() {
 
       {/* HEADER & SCOPE FILTERS */}
       <header className="border-b border-[#E7DFD2] pb-6 space-y-5">
+        <Breadcrumbs items={[{ label: "Home", href: "/" }, { label: "Elections" }]} />
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-6">
           <div>
             <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.18em] text-[#EA661B]">

@@ -21,6 +21,7 @@ import { trackEvent } from "../utils/ga4";
 import { trackEvent as trackFirstPartyEvent } from "../utils/trackEvent";
 import { EngagedReadTracker } from "../utils/engagedRead";
 import { getArticleReadingTime } from "../utils/readingTime";
+import { Breadcrumbs } from "./Breadcrumbs";
 import { DynamicAdSlot, useSectionAds } from "./AdSlotRenderer";
 import { MonetagDirectLinkOffer } from "./MonetagDirectLinkOffer";
 import { AdsterraNativeBanner, AdsterraDisplayBanner, AdsterraLabel, isAdsterraExcludedRoute } from "./AdsterraLoader";
@@ -904,29 +905,16 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
       <article className="lg:col-span-8 space-y-8 min-w-0">
         <header className="space-y-4">
+          <Breadcrumbs
+            items={[
+              { label: "Home", href: "/" },
+              { label: article.category?.name || "News", href: `/category/${article.category?.slug || "india"}` },
+              ...(article.subcategory ? [{ label: article.subcategory.name, href: `/category/${article.category?.slug || "india"}/${article.subcategory.slug}` }] : []),
+              { label: article.title },
+            ]}
+            className="mb-4"
+          />
           <div className="flex flex-wrap items-center gap-2 text-xs text-[#5f6368]">
-            <button
-              type="button"
-              onClick={() => navigate(`/category/${article.category?.slug || "india"}`)}
-              className="font-semibold text-[#EA661B] uppercase tracking-wider hover:underline"
-            >
-              {article.category?.name || "News"}
-            </button>
-            {article.subcategory && (
-              <>
-                <span aria-hidden="true">/</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    navigate(`/category/${article.category?.slug || "india"}/${article.subcategory?.slug}`)
-                  }
-                  className="font-semibold text-[#163C80] uppercase tracking-wider hover:underline"
-                >
-                  {article.subcategory.name}
-                </button>
-              </>
-            )}
-            <span aria-hidden="true">·</span>
             <span>{article.authorName || "NationPath Editorial Desk"}</span>
             <span aria-hidden="true">·</span>
             <span>
@@ -937,12 +925,12 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
               })}
             </span>
             {getArticleReadingTime(article) > 0 && (
-  <>
-    <span aria-hidden="true">·</span>
-    <span>{getArticleReadingTime(article)} min read</span>
-    <span aria-hidden="true">·</span>
-  </>
-)}
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{getArticleReadingTime(article)} min read</span>
+                <span aria-hidden="true">·</span>
+              </>
+            )}
             <span className="tabular-nums">{(article.views ?? 0).toLocaleString("en-IN")} views</span>
           </div>
 

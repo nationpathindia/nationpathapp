@@ -18,6 +18,7 @@ import {
 import { useApp } from "../context/AppContext";
 import { DynamicAdSlot } from "./AdSlotRenderer";
 import { applySeoMetadata } from "../utils/seo";
+import { Breadcrumbs } from "./Breadcrumbs";
 import type {
   AstroCalculationResult,
   HoroscopeForecast,
@@ -2466,14 +2467,25 @@ export function ZodiacSignDetailPage({ sign }: { sign: string }) {
         ogImage: zodiac.image,
         siteName: "NationPath Astro",
         themeColor: "#D4AF37",
-        jsonLd: {
-          "@context": "https://schema.org",
-          "@type": "WebPage",
-          name: `${zodiac.signName} — Vedic Zodiac Profile`,
-          url: `${baseUrl}/astro/zodiac/${zodiac.slug}`,
-          description: personality,
-          inLanguage: "en-IN",
-        },
+        jsonLd: [
+          {
+            "@context": "https://schema.org",
+            "@type": "WebPage",
+            name: `${zodiac.signName} — Vedic Zodiac Profile`,
+            url: `${baseUrl}/astro/zodiac/${zodiac.slug}`,
+            description: personality,
+            inLanguage: "en-IN",
+          },
+          {
+            "@context": "https://schema.org",
+            "@type": "BreadcrumbList",
+            itemListElement: [
+              { "@type": "ListItem", position: 1, name: "Home", item: baseUrl },
+              { "@type": "ListItem", position: 2, name: "Astrology", item: `${baseUrl}/astro/zodiac` },
+              { "@type": "ListItem", position: 3, name: zodiac.signName, item: `${baseUrl}/astro/zodiac/${zodiac.slug}` },
+            ],
+          },
+        ],
         lang: "en",
       },
       undefined,
@@ -2513,8 +2525,16 @@ export function ZodiacSignDetailPage({ sign }: { sign: string }) {
 
   return (
     <main className="min-h-screen bg-[#FFF9E8] px-4 py-10 text-[#3B2600]">
-      <div className="mx-auto max-w-5xl space-y-8">
-        <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-semibold text-[#8B5E00]">
+        <div className="mx-auto max-w-5xl space-y-8">
+          <Breadcrumbs
+            items={[
+              { label: "Home", href: "/" },
+              { label: "Astrology", href: "/astro/zodiac" },
+              { label: zodiac.signName },
+            ]}
+            className="text-[#8B5E00]"
+          />
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-semibold text-[#8B5E00]">
           <button
             type="button"
             onClick={() => navigate("/astro/zodiac")}

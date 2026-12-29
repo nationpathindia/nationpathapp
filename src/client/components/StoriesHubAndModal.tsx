@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ArrowUpRight, ChevronLeft, ChevronRight, Pause, Play, X } from "lucide-react";
 import { useApp } from "../context/AppContext";
+import { Breadcrumbs } from "./Breadcrumbs";
 import { ArticleImageFallback } from "./NewsHomePage";
 import type { NewsStory } from "../../shared/types";
 
@@ -252,6 +253,7 @@ export function StoriesHubPage() {
 
   return (
     <main className="news-container py-10 space-y-8">
+      <Breadcrumbs items={[{ label: "Home", href: "/" }, { label: "Stories" }]} />
       <header className="border-b border-[#E7DFD2] pb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <span className="text-xs font-bold uppercase tracking-[0.2em] text-[#EA661B]">

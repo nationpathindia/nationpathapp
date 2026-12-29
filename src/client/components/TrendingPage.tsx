@@ -2,6 +2,7 @@ import React, { useMemo } from "react";
 import { motion } from "motion/react";
 import { ArrowRight, Eye, Flame, TrendingUp } from "lucide-react";
 import { getLocalizedArticleText, useApp } from "../context/AppContext";
+import { Breadcrumbs } from "./Breadcrumbs";
 import { DynamicAdSlot, useSectionAds } from "./AdSlotRenderer";
 import { ArticleImageFallback } from "./NewsHomePage";
 
@@ -45,6 +46,7 @@ export function TrendingPage() {
       <DynamicAdSlot code="TR-M01" section="trending" pagePath="/trending" className="md:hidden flex justify-center" />
 
       <header className="border-b border-[#E7DFD2] pb-6 space-y-4">
+        <Breadcrumbs items={[{ label: "Home", href: "/" }, { label: "Trending" }]} />
         <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.18em] text-[#EA661B]">
           <Flame size={15} />
           <span>NationPath Organic Momentum Index</span>

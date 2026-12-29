@@ -13,6 +13,8 @@ import {
   Map,
 } from "lucide-react";
 import { useApp } from "../../context/AppContext";
+import { applySeoMetadata } from "../../utils/seo";
+import { Breadcrumbs } from "../Breadcrumbs";
 import { DynamicAdSlot } from "../AdSlotRenderer";
 import { ElectionMap } from "./ElectionMap";
 import type { ElectionRecord, ElectionResultRow } from "../../shared/types";
@@ -125,6 +127,29 @@ export function ElectionDetailPage({ electionSlug }: { electionSlug: string }) {
     fetchElection();
   }, [electionSlug]);
 
+  useEffect(() => {
+    if (!election) return;
+    const baseUrl = "https://nationpathindia.com";
+    applySeoMetadata(
+      {
+        title: `${election.name} — Election Results & Constituency Tracker`,
+        description: `Detailed results for ${election.name}: ${election.totalSeats} seats, ${election.constituencies?.length || 0} constituencies.`,
+        canonicalPath: `/elections/${electionSlug}`,
+        jsonLd: {
+          "@context": "https://schema.org",
+          "@type": "BreadcrumbList",
+          itemListElement: [
+            { "@type": "ListItem", position: 1, name: "Home", item: baseUrl },
+            { "@type": "ListItem", position: 2, name: "Elections", item: `${baseUrl}/elections` },
+            { "@type": "ListItem", position: 3, name: election.name, item: `${baseUrl}/elections/${electionSlug}` },
+          ],
+        },
+      },
+      undefined,
+      false
+    );
+  }, [election, electionSlug]);
+
   // Memoized values (must be before early returns to satisfy Rules of Hooks)
   const states = useMemo(() => {
     if (!election?.results) return ["All"];
@@ -207,6 +232,7 @@ export function ElectionDetailPage({ electionSlug }: { electionSlug: string }) {
       {/* Hero Section */}
       <header className="bg-white border-b border-slate-200">
         <div className="news-container py-8">
+          <Breadcrumbs items={[{ label: "Home", href: "/" }, { label: "Elections", href: "/elections" }, { label: election.name }]} className="mb-4" />
           <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div>
               <a href="/elections" className="inline-flex items-center gap-2 text-slate-500 hover:text-slate-700 mb-4">

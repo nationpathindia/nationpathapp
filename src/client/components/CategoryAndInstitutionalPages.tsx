@@ -28,8 +28,8 @@ import { getLocalizedArticleText, useApp } from "../context/AppContext";
 import { applySeoMetadata, buildCategoryJsonLd } from "../utils/seo";
 import { getArticleReadingTime } from "../utils/readingTime";
 import { AdBanner } from "./Layout";
+import { Breadcrumbs } from "./Breadcrumbs";
 import { DynamicAdSlot, useSectionAds } from "./AdSlotRenderer";
-import { AdsterraDisplayBanner } from "./AdsterraLoader";
 import { ArticleImageFallback, PollWidget } from "./NewsHomePage";
 import { NpSkeleton, NpSkeletonHero } from "./NpSkeleton";
 import type { Article } from "../../shared/types";
@@ -177,25 +177,13 @@ export function CategoryPage({ slug, subSlug }: { slug: string; subSlug?: string
           style={{ backgroundColor: category?.color || "#EA661B" }}
         />
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-[#EA661B]">
-            <button type="button" onClick={() => navigate("/")} className="hover:underline">
-              NationPath Desk
-            </button>
-            <span aria-hidden="true">/</span>
-            <button
-              type="button"
-              onClick={() => navigate(`/category/${slug}`)}
-              className="hover:underline"
-            >
-              {category?.name || slug}
-            </button>
-            {activeSub && (
-              <>
-                <span aria-hidden="true">/</span>
-                <span className="text-[#163C80]">{activeSub.name}</span>
-              </>
-            )}
-          </div>
+          <Breadcrumbs
+            items={[
+              { label: "Home", href: "/" },
+              { label: category?.name || slug, href: `/category/${slug}` },
+              ...(activeSub ? [{ label: activeSub.name }] : []),
+            ]}
+          />
           <div className="flex flex-wrap items-center gap-3">
             {effectiveTotal !== null && (
               <span className="text-xs font-mono text-[#5f6368] tabular-nums">
@@ -505,6 +493,7 @@ export function LiveCenterPage() {
       <DynamicAdSlot code="LB-M01" section="live_blog" pagePath="/live" className="md:hidden flex justify-center" />
 
       <header className="border-b border-[#E7DFD2] pb-6">
+        <Breadcrumbs items={[{ label: "Home", href: "/" }, { label: "Live Center" }]} />
         <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-[0.18em] text-[#E11D48]">
           <span className="relative flex h-2.5 w-2.5">
             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#E11D48] opacity-75" />
