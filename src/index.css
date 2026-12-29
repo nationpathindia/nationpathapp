@@ -462,12 +462,38 @@ body {
   animation: np-indeterminate 1.4s ease-in-out infinite;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .np-logo-path.draw,
-  .np-progress-bar {
-    animation: none;
+@keyframes np-pulse {
+  0%,
+  100% {
+    transform: scale(1);
   }
-  .np-logo-path.draw {
-    stroke-dashoffset: 0;
+  30% {
+    transform: scale(1.06);
+  }
+  50% {
+    transform: scale(1);
+  }
+  70% {
+    transform: scale(1.03);
+  }
+}
+
+@keyframes np-progress-line {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.np-progress-line {
+  animation: np-progress-line 1.6s ease-in-out infinite;
+  width: 40%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .np-progress-line {
+    animation: none;
   }
 }

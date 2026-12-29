@@ -19,7 +19,7 @@ import { getArticleReadingTime, getArticleReadingTimeMin } from "../utils/readin
 import { DynamicAdSlot } from "./AdSlotRenderer";
 import { AdsterraDisplayBanner } from "./AdsterraLoader";
 import { NpSkeleton, NpSkeletonHero, NpSkeletonLine } from "./NpSkeleton";
-import { NpLogoLoader, NpHonestProgress } from "./NpLogoLoader";
+import { NationPathPulseLoader } from "./NationPathPulseLoader";
 import { NpErrorState } from "./NpErrorState";
 import type { Article, ElectionRecord, Poll } from "../../shared/types";
 
@@ -341,16 +341,7 @@ export function NewsHomePage() {
   };
 
   if (loading) {
-    return (
-      <main className="news-container py-16 space-y-8 min-h-[60vh] flex flex-col items-center justify-center">
-        <NpLogoLoader size={56} />
-        <NpHonestProgress className="w-full max-w-md" indeterminate />
-        <div className="mt-6 flex gap-2">
-          <NpSkeletonLine width="40%" className="h-4" />
-          <NpSkeletonLine width="20%" className="h-4" />
-        </div>
-      </main>
-    );
+    return <NationPathPulseLoader fullScreen={false} />;
   }
 
   if (!data) {

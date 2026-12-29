@@ -232,37 +232,70 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  const refreshData = useCallback(async () => {
-    setBootstrapError(null);
+  const refreshDataRef = useRef<AbortController | null>(null);
+  const refreshDataRunningRef = useRef<boolean>(false);
+
+  const refreshData = useCallback(async (attempt = 0) => {
+    // Prevent duplicate simultaneous requests
+    if (refreshDataRunningRef.current) return;
+    refreshDataRunningRef.current = true;
+    // Cancel any stale in-flight request
+    if (refreshDataRef.current) {
+      refreshDataRef.current.abort();
+    }
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 10000);
+    refreshDataRef.current = controller;
+    setBootstrapError(null);
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
     try {
       const headers: Record<string, string> = {};
       if (token) headers.Authorization = `Bearer ${token}`;
       const res = await fetch("/api/news/bootstrap", { headers, signal: controller.signal });
       if (!res.ok) {
-        setBootstrapError(`Server returned ${res.status}.`);
-      } else {
-        const contentType = res.headers.get("content-type") || "";
-        if (!contentType.includes("application/json")) {
-          setBootstrapError("Server returned a non-JSON response.");
-        } else {
-          const json = (await res.json()) as BootstrapData;
-          setData(json);
-          if (typeof json.adminClaimed === "boolean") {
-            adminClaimedKnownRef.current = true;
-            setAdminClaimed(json.adminClaimed);
-          }
-        }
+        throw new Error(`Server returned ${res.status}.`);
       }
+      const contentType = res.headers.get("content-type") || "";
+      if (!contentType.includes("application/json")) {
+        throw new Error("Server returned a non-JSON response.");
+      }
+      const json = (await res.json()) as BootstrapData;
+      // Validate response has required data
+      if (!json || !json.articles) {
+        throw new Error("Incomplete response received.");
+      }
+      setData(json);
+      if (typeof json.adminClaimed === "boolean") {
+        adminClaimedKnownRef.current = true;
+        setAdminClaimed(json.adminClaimed);
+      }
+      // Cache for offline/stale use
+      try {
+        sessionStorage.setItem("np_bootstrap_cache", JSON.stringify(json));
+      } catch {}
     } catch (err) {
-      if (err instanceof Error && err.name === "AbortError") {
+      const isAbort = err instanceof Error && err.name === "AbortError";
+      if (isAbort) {
         setBootstrapError("Request timed out. Please try again.");
       } else {
-        setBootstrapError("Unable to load homepage data. Check your connection and try again.");
+        const msg = err instanceof Error ? err.message : "Unknown error";
+        if (attempt < 3) {
+          // Exponential backoff retry: 1s, 2s, 4s
+          const delay = Math.pow(2, attempt) * 1000;
+          setTimeout(() => {
+            refreshDataRunningRef.current = false;
+            refreshData(attempt + 1);
+          }, delay);
+          return;
+        }
+        if (msg.includes("Server returned")) {
+          setBootstrapError(msg);
+        } else {
+          setBootstrapError("Unable to load homepage data. Check your connection and try again.");
+        }
       }
     } finally {
       clearTimeout(timeoutId);
+      refreshDataRunningRef.current = false;
       setLoading(false);
     }
   }, [token]);
@@ -316,6 +349,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [token]);
 
   useEffect(() => {
+    // Show cached data immediately if available (stale-while-revalidate)
+    try {
+      const cached = sessionStorage.getItem("np_bootstrap_cache");
+      if (cached) {
+        const parsed = JSON.parse(cached) as BootstrapData;
+        if (parsed && parsed.articles) {
+          setData(parsed);
+          setLoading(false);
+        }
+      }
+    } catch {}
     refreshData();
   }, [refreshData]);
 
