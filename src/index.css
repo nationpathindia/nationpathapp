@@ -490,6 +490,7 @@ body {
 .np-progress-line {
   animation: np-progress-line 1.6s ease-in-out infinite;
   width: 40%;
+  background: #163C80;
 }
 
 @media (prefers-reduced-motion: reduce) {

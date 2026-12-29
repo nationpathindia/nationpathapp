@@ -28,6 +28,7 @@ import { getLocalizedArticleText, useApp } from "../context/AppContext";
 import { applySeoMetadata, buildCategoryJsonLd } from "../utils/seo";
 import { getArticleReadingTime } from "../utils/readingTime";
 import { AdBanner } from "./Layout";
+import { AdsterraDisplayBanner } from "./AdsterraLoader";
 import { Breadcrumbs } from "./Breadcrumbs";
 import { DynamicAdSlot, useSectionAds } from "./AdSlotRenderer";
 import { ArticleImageFallback, PollWidget } from "./NewsHomePage";

@@ -38,7 +38,7 @@ export function NationPathPulseLoader({
       aria-busy="true"
       className={containerClass}
     >
-      {/* Logo with heartbeat pulse */}
+      {/* Logo with heartbeat pulse - monochrome navy */}
       <div
         className={
           reducedMotion
@@ -50,9 +50,10 @@ export function NationPathPulseLoader({
         <img
           src="/icon.svg"
           alt="NationPath India"
-          width={80}
-          height={80}
-          className={reducedMotion ? "" : "drop-shadow-sm"}
+          width={64}
+          height={64}
+          className="opacity-90"
+          style={{ filter: "brightness(0) saturate(100%) invert(15%) sepia(80%) saturate(400%) hue-rotate(195deg) brightness(40%) contrast(120%)" }}
           draggable={false}
         />
       </div>
@@ -65,13 +66,13 @@ export function NationPathPulseLoader({
         India
       </div>
 
-      {/* Thin progress line */}
+      {/* Thin single-colour progress line */}
       <div className="w-full max-w-xs h-[2px] overflow-hidden rounded-full bg-[#E7DFD2]/40 mb-6">
         <div
           className={
             reducedMotion
               ? "h-full w-1/3 bg-[#163C80]"
-              : "h-full bg-gradient-to-r from-[#163C80] via-[#0F6B7A] to-[#163C80] np-progress-line"
+              : "h-full bg-[#163C80] np-progress-line"
           }
         />
       </div>
