@@ -200,7 +200,7 @@ export function applySeoMetadata(payload: SeoMetadataPayload, globalSeo?: SeoSet
   document.title = fullTitle;
 
   const description = (payload.description || globalSeo?.defaultDescription || "").slice(0, 300);
-  const keywords = (
+  const keywordsRaw =
     payload.keywords && payload.keywords.length > 0
       ? payload.keywords
       : globalSeo?.defaultKeywords || [
@@ -210,7 +210,9 @@ export function applySeoMetadata(payload: SeoMetadataPayload, globalSeo?: SeoSet
           "Lok Sabha Elections",
           "Vedic Astrology",
           "Kids Learning Lab",
-        ]
+        ];
+  const keywords = (
+    Array.isArray(keywordsRaw) ? keywordsRaw : [keywordsRaw]
   ).join(", ");
 
   const canonical =
