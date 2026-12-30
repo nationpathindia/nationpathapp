@@ -112,6 +112,24 @@ function cleanTimestamp(v: string | null | undefined): string | null {
 function bad(msg: string) { return json({ error: msg }, 400); }
 function notFound(msg = "not found") { return json({ error: msg }, 404); }
 
+function csvEscape(value: unknown): string {
+  const text = value === null || value === undefined ? "" : String(value);
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function csvResponse(filename: string, columns: string[], rows: Record<string, unknown>[]): Response {
+  const lines = [columns.join(",")];
+  for (const row of rows) lines.push(columns.map((column) => csvEscape(row[column])).join(","));
+  return new Response(`\uFEFF${lines.join("\r\n")}\r\n`, {
+    status: 200,
+    headers: {
+      "content-type": "text/csv; charset=utf-8",
+      "content-disposition": `attachment; filename="${filename}"`,
+      "cache-control": "no-store",
+    },
+  });
+}
+
 async function handleAnalyticsEventsPost(req: Request, db: D1Database, repo: AnalyticsRepository, secret: string): Promise<Response> {
   let parsed: any;
   try {
@@ -281,6 +299,69 @@ async function requireAdmin(db: D1Database, adminToken: string, expected: string
   return false;
 }
 
+async function requireEditorPlus(
+  db: D1Database,
+  adminToken: string,
+  expected: string,
+  sessionSecret = ""
+): Promise<boolean> {
+  if (await requireAdmin(db, adminToken, expected, sessionSecret)) return true;
+  if (adminToken.startsWith("Bearer ")) {
+    const bare = adminToken.slice(7);
+    if (expected && bare === expected) return true;
+    if (sessionSecret) {
+      const decoded = verifyToken(bare, sessionSecret);
+      if (decoded) {
+        const row = await db
+          .prepare("SELECT role FROM users WHERE id=? OR legacy_mongo_id=? LIMIT 1")
+          .bind(decoded.sub, decoded.sub)
+          .first<any>();
+        if (row && ["superadmin", "admin", "editor"].includes(String(row.role))) return true;
+      }
+    }
+  }
+  return false;
+}
+
+async function getSessionUser(
+  db: D1Database,
+  req: Request,
+  url: URL,
+  adminExpected: string,
+  sessionSecret = "",
+): Promise<{ id: string; name: string; role: string } | null> {
+  const raw = getAdminToken(req, url);
+  if (!raw.startsWith("Bearer ")) return null;
+  const bare = raw.slice(7);
+  if (adminExpected && bare === adminExpected) return { id: "admin-token", name: "Admin", role: "admin" };
+  if (!sessionSecret) return null;
+  const decoded = verifyToken(bare, sessionSecret);
+  if (!decoded?.sub) return null;
+  const row = await db
+    .prepare("SELECT id, name, role FROM users WHERE id=? OR legacy_mongo_id=? LIMIT 1")
+    .bind(decoded.sub, decoded.sub)
+    .first<any>();
+  if (!row) return null;
+  return { id: row.id, name: row.name ?? "Admin", role: row.role ?? "admin" };
+}
+
+async function auditEvent(
+  db: D1Database,
+  actor: { id: string; name: string; role: string } | null,
+  action: string,
+  resourceType: string,
+  resourceId: string,
+  summary: string
+): Promise<void> {
+  if (!actor) return;
+  await db
+    .prepare(
+      "INSERT INTO audit_logs (id, actor_id, actor_name, actor_role, action, resource_type, resource_id, summary, metadata, created_at) VALUES (?,?,?,?,?,?,?,?,NULL,?)"
+    )
+    .bind("audit-" + crypto.randomUUID(), actor.id, actor.name, actor.role, action, resourceType, resourceId, summary, new Date().toISOString())
+    .run();
+}
+
 async function mapArticleCreateBody(body: any, id: string, slug: string): Promise<any> {
   const gallery = Array.isArray(body.images) && body.images.length ? body.images : body.primaryImage ? [body.primaryImage] : [];
   const now = toSqliteTimestamp(new Date());
@@ -366,18 +447,23 @@ export async function handleArticlesApi(db: D1Database, req: Request, url: URL, 
         const limit = Math.min(Number(url.searchParams.get("limit") ?? 100) || 100, 500);
         const offset = Math.max(Number(url.searchParams.get("offset") ?? 0) || 0, 0);
         const status = url.searchParams.get("status") ?? null;
-        let sql = "SELECT id, slug, title, status, views, created_at, updated_at FROM articles";
+        const conditions: string[] = ["COALESCE(is_deleted,0) != 1"];
         const params: string[] = [];
-        if (status) { sql += " WHERE status=?"; params.push(status); }
+        if (status) { conditions.push("status=?"); params.push(status); }
+        let sql = "SELECT id, slug, title, status, views, created_at, updated_at, scheduled_at, published_at, category_id, author_name FROM articles";
+        sql += ` WHERE ${conditions.join(" AND ")}`;
         sql += " ORDER BY COALESCE(REPLACE(published_at,'\"',''), REPLACE(created_at,'\"','')) DESC LIMIT ? OFFSET ?";
         params.push(String(limit), String(offset));
         const rows = await repo.all(sql, params);
-        const total = await repo.first<{ c: number }>("SELECT COUNT(*) AS c FROM articles");
+        const total = await repo.first<{ c: number }>(`SELECT COUNT(*) AS c FROM articles WHERE ${conditions.join(" AND ")}`, params.slice(0, -2));
         return json({ articles: rows, count: total?.c ?? 0 });
       }
       if (req.method === "POST") {
         const body = await req.json().catch(() => null);
         if (!body?.title || String(body.title).trim().length < 4) return bad("title required");
+        const scheduledAt = body?.scheduledAt ?? body?.scheduled_at ?? null;
+        if (scheduledAt !== null && scheduledAt !== undefined && Number.isNaN(Date.parse(String(scheduledAt)))) return bad("invalid scheduledAt");
+        if (body?.status === "scheduled" && !scheduledAt) return bad("scheduledAt required when status is scheduled");
         const slugInput = typeof body.slug === "string" ? body.slug.trim() : "";
         const baseSlug = slugInput
           ? slugify(slugInput)
@@ -395,7 +481,9 @@ export async function handleArticlesApi(db: D1Database, req: Request, url: URL, 
         }
         const id = typeof body.id === "string" && body.id.trim() ? body.id.trim() : `art-${crypto.randomUUID().slice(0, 8)}`;
         const mapped = await mapArticleCreateBody(body, id, slug);
+        const actor = await getSessionUser(db, req, url, adminExpected, sessionSecret);
         await repo.upsert(mapped);
+        await auditEvent(db, actor, "article.create", "article", id, `Created article: ${String((mapped as any).title ?? id)}.`);
         return json(await repo.getById(id), 201);
       }
       return notFound("method not allowed on /api/admin/articles");
@@ -434,6 +522,7 @@ export async function handleArticlesApi(db: D1Database, req: Request, url: URL, 
     if (req.method === "PATCH" || req.method === "PUT") {
       const body = await req.json().catch(() => null);
       if (!body) return bad("invalid body");
+      const actor = await getSessionUser(db, req, url, adminExpected, sessionSecret);
       // isDeleted=true soft-deletes; status changes via patch
       const patch: Record<string, unknown> = { ...body };
       if (body.isDeleted === true) patch.is_deleted = true;
@@ -445,15 +534,21 @@ export async function handleArticlesApi(db: D1Database, req: Request, url: URL, 
       // Optimistic locking: if client sends version, only apply if it matches.
       const expectedVersion = typeof body.version === "number" ? body.version : undefined;
       const updated = await repo.update(id, patch, { expectedVersion });
-      return updated ? json(updated) : notFound("article not found or version conflict");
+      if (!updated) return notFound("article not found or version conflict");
+      await auditEvent(db, actor, "article.update", "article", id, `Updated article: ${String((updated as any).title ?? body.title ?? id)}.`);
+      return json(updated);
     }
     if (req.method === "DELETE") {
+      const actor = await getSessionUser(db, req, url, adminExpected, sessionSecret);
+      const existing = await repo.getById(id);
       // soft delete by default (is_deleted) unless hard=1
       if (url.searchParams.get("hard") === "1") {
         const n = await repo.remove(id);
+        await auditEvent(db, actor, "article.delete", "article", id, `Hard-deleted article: ${String((existing as any)?.title ?? id)}.`);
         return json({ deleted: id, changes: n });
       }
       const updated = await repo.update(id, { is_deleted: true });
+      await auditEvent(db, actor, "article.delete", "article", id, `Soft-deleted article: ${String((existing as any)?.title ?? id)}.`);
       return json({ deleted: id, changes: updated ? 1 : 0, soft: true });
     }
     // POST /api/admin/articles/:id/views — tracked view increment
@@ -1131,31 +1226,65 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       for (const r of artRows as any[]) if (r.subcategory_id) subcategoryCounts[r.subcategory_id] = (subcategoryCounts[r.subcategory_id] ?? 0) + 1;
 
       // ---- News analytics for separateAnalytics.news fallback ----
-      const totalViews = artRows.reduce((s: number, r: any) => s + (r.views ?? 0), 0);
-      const articleCount = artRows.length;
-      const approvedCount = artRows.filter((r: any) => r.status === "approved" || r.status === "published").length;
-      const breakingCount = artRows.filter((r: any) => (r.breaking ?? 0) === 1 || (r.flash ?? 0) === 1).length;
-      const categoryViewsMap = new Map<string, { id: string; name: string; slug: string; articles: number; views: number }>();
-      for (const r of artRows as any[]) {
-        const views = r.views ?? 0;
-        if (r.category_id && catMapForAnalytics.has(r.category_id)) {
-          const cat = catMapForAnalytics.get(r.category_id);
-          const existing = categoryViewsMap.get(cat.id) || { id: cat.id, name: cat.name, slug: cat.slug, articles: 0, views: 0 };
-          existing.articles += 1;
-          existing.views += views;
-          categoryViewsMap.set(cat.id, existing);
-        }
-      }
-      const categoryBreakdown = Array.from(categoryViewsMap.values()).sort((a, b) => b.views - a.views);
-      const reporterMap = new Map<string, { name: string; articles: number; lifetimeViews: number }>();
-      for (const r of artRows as any[]) {
-        const key = r.author_id || r.author_name || "unattributed";
-        const existing = reporterMap.get(key) || { name: r.author_name || "Unknown", articles: 0, lifetimeViews: 0 };
-        existing.articles += 1;
-        existing.lifetimeViews += r.views ?? 0;
-        reporterMap.set(key, existing);
-      }
-      const reporters = Array.from(reporterMap.values()).sort((a, b) => b.lifetimeViews - a.lifetimeViews);
+      // Computed from full D1 (not from the LIMIT 500 artRows subset) so
+      // headline metrics reflect the entire corpus.
+      const newsTotalViewsRow = await db.prepare(
+        "SELECT COALESCE(SUM(views),0) AS totalViews, COUNT(*) AS articleCount " +
+        "FROM articles WHERE COALESCE(is_deleted,0) != 1"
+      ).first<{ totalViews: number; articleCount: number }>();
+      const newsTotalViews = newsTotalViewsRow?.totalViews ?? 0;
+      const newsArticleCount = newsTotalViewsRow?.articleCount ?? 0;
+
+      const newsApprovedRow = await db.prepare(
+        "SELECT COUNT(*) AS c FROM articles WHERE COALESCE(is_deleted,0) != 1 AND status IN ('approved','published')"
+      ).first<{ c: number }>();
+      const newsApprovedCount = newsApprovedRow?.c ?? 0;
+
+      const newsBreakingRow = await db.prepare(
+        "SELECT COUNT(*) AS c FROM articles WHERE COALESCE(is_deleted,0) != 1 AND (COALESCE(breaking,0) = 1 OR COALESCE(flash,0) = 1)"
+      ).first<{ c: number }>();
+      const newsBreakingCount = newsBreakingRow?.c ?? 0;
+
+      const newsDraftPendingRow = await db.prepare(
+        "SELECT COUNT(*) AS c FROM articles WHERE COALESCE(is_deleted,0) != 1 AND status IN ('draft','pending')"
+      ).first<{ c: number }>();
+      const newsDraftPending = newsDraftPendingRow?.c ?? 0;
+
+      const newsFeaturedRow = await db.prepare(
+        "SELECT COUNT(*) AS c FROM articles WHERE COALESCE(is_deleted,0) != 1 AND COALESCE(featured,0) = 1"
+      ).first<{ c: number }>();
+      const newsFeaturedCount = newsFeaturedRow?.c ?? 0;
+
+      // Category breakdown from full D1 (lifetime article views per category)
+      const newsCatRes = await db.prepare(
+        "SELECT c.id, c.name, c.slug, COUNT(a.id) AS articles, COALESCE(SUM(a.views),0) AS views " +
+        "FROM categories c LEFT JOIN articles a ON a.category_id = c.id " +
+        "WHERE COALESCE(a.is_deleted,0) != 1 " +
+        "GROUP BY c.id, c.name, c.slug ORDER BY views DESC"
+      ).all<{ id: string; name: string; slug: string; articles: number; views: number }>();
+      const newsCategoryBreakdown = (newsCatRes.results ?? []).map(c => ({
+        id: c.id, name: c.name, slug: c.slug, articles: c.articles, views: c.views || 0, avgReadTime: 0
+      }));
+
+      // Reporter breakdown from full D1 (lifetime article views per author).
+      // Deduplicated to one author per article (scalar subqueries) to avoid join fan-out
+      // splitting a single reporter into multiple rows.
+      const newsReporterRes = await db.prepare(
+        "SELECT name, COUNT(*) AS articles, SUM(views) AS lifetimeViews FROM (" +
+        "SELECT a.id, a.views, COALESCE(" +
+        " (SELECT u.name FROM authors u WHERE u.id = a.author_id LIMIT 1)," +
+        " (SELECT u.name FROM authors u WHERE u.user_id = a.author_id LIMIT 1)," +
+        " a.author_name, 'Unknown') AS name " +
+        "FROM articles a WHERE COALESCE(a.is_deleted,0) != 1" +
+        ") GROUP BY name ORDER BY lifetimeViews DESC LIMIT 50"
+      ).all<{ name: string; articles: number; lifetimeViews: number }>();
+      const newsReporters = (newsReporterRes.results ?? []).map(r => ({
+        name: r.name || "Unknown",
+        articles: r.articles,
+        lifetimeViews: r.lifetimeViews || 0,
+        shares: 0,
+        breakingCount: 0,
+      }));
 
       return json({
         articles,
@@ -1187,16 +1316,16 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
         subscriptions,
         separateAnalytics: {
           news: {
-            totalViews,
-            totalArticles: articleCount,
-            approvedArticles: approvedCount,
-            draftOrPending: artRows.filter((r: any) => r.status === "draft" || r.status === "pending").length,
-            breakingCount,
-            featuredCount: artRows.filter((r: any) => (r.featured ?? 0) === 1).length,
+            totalViews: newsTotalViews,
+            totalArticles: newsArticleCount,
+            approvedArticles: newsApprovedCount,
+            draftOrPending: newsDraftPending,
+            breakingCount: newsBreakingCount,
+            featuredCount: newsFeaturedCount,
             storiesViews: 0,
             totalReactions: 0,
-            reporters: reporters.map(r => ({ name: r.name, articles: r.articles, views: r.lifetimeViews, shares: r.shares, breakingCount: 0 })),
-            categoryBreakdown: categoryBreakdown.map(c => ({ id: c.id, name: c.name, slug: c.slug, articles: c.articles, views: c.views, avgReadTime: 0 })),
+            reporters: newsReporters,
+            categoryBreakdown: newsCategoryBreakdown,
             topArticles: [],
             trendingTopics: [],
           },
@@ -1328,7 +1457,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
     // /api/admin/analytics/news - whole-corpus news analytics with range filter
     if (sub === "analytics") {
       if (parts[3] === "modules") {
-        if (!await requireAdmin(db, getAdminToken(req, url), adminExpected, sessionSecret)) return json({ error: "forbidden" }, 403);
+        if (!await requireEditorPlus(db, getAdminToken(req, url), adminExpected, sessionSecret)) return json({ error: "forbidden" }, 403);
         const rangeParam = url.searchParams.get("range") ?? "24h";
         if (!ANALYTICS_RANGES.includes(rangeParam as AnalyticsRange)) return json({ error: "Invalid range. Use 24h, 7d, 30d, 90d, or lifetime." }, 400);
         const moduleParam = url.searchParams.get("module");
@@ -1341,7 +1470,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
         }
       }
       try {
-        if (!await requireAdmin(db, getAdminToken(req, url), adminExpected, sessionSecret)) return json({ error: "forbidden" }, 403);
+        if (!await requireEditorPlus(db, getAdminToken(req, url), adminExpected, sessionSecret)) return json({ error: "forbidden" }, 403);
       const range = url.searchParams.get("range") ?? "30d";
       const daysMap: Record<string, number> = { "24h": 1, "7d": 7, "30d": 30, "90d": 90, "lifetime": 99999 };
       const days = daysMap[range] ?? 30;
@@ -1424,12 +1553,14 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
 
       // ---- Reporter leaderboard ----
       const reporterRes = await db.prepare(
-        "SELECT COALESCE(u.name, a.author_name, 'Unknown') AS name, " +
-        "COUNT(a.id) AS articles, COALESCE(SUM(a.views),0) AS lifetimeViews, " +
-        "SUM(CASE WHEN a.status IN ('approved','published') THEN 1 ELSE 0 END) AS shares " +
-        "FROM articles a LEFT JOIN authors u ON u.id = a.author_id " +
-        "WHERE COALESCE(a.is_deleted,0) != 1 " +
-        "GROUP BY u.id, u.name, a.author_name ORDER BY lifetimeViews DESC LIMIT 50"
+        "SELECT name, COUNT(*) AS articles, COALESCE(SUM(views),0) AS lifetimeViews, " +
+        "SUM(CASE WHEN status IN ('approved','published') THEN 1 ELSE 0 END) AS shares " +
+        "FROM (SELECT a.id, a.views, a.status, " +
+        "COALESCE((SELECT u.name FROM authors u WHERE u.id = a.author_id LIMIT 1), " +
+        "(SELECT u.name FROM authors u WHERE u.user_id = a.author_id LIMIT 1), " +
+        "a.author_name, 'Unknown') AS name " +
+        "FROM articles a WHERE COALESCE(a.is_deleted,0) != 1) t " +
+        "GROUP BY name ORDER BY lifetimeViews DESC LIMIT 50"
       ).all<{ name: string; articles: number; lifetimeViews: number; shares: number }>();
       const reporterRows = reporterRes.results ?? [];
       const reporters = reporterRows.map(r => ({
@@ -1538,7 +1669,18 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       const rollupRepo = new AnalyticsRepository(db as any);
       const rollups = await rollupRepo.all<{ views: number }>("SELECT COALESCE(SUM(views),0) AS s FROM analytics_daily_rollups");
       const rollupViews = rollups?.[0]?.s ?? 0;
-      return json({ dbViews: dbViews?.s ?? 0, rollupViews, reconciled: (dbViews?.s ?? 0) === rollupViews });
+      const articleRows = ((await db.prepare("SELECT id, title, slug, views FROM articles").all<{ id: string; title: string; slug: string; views: number }>()).results ?? []);
+      const rollupEntities = ((await db.prepare("SELECT entity_id, SUM(views) AS views FROM analytics_daily_rollups WHERE entity_id IS NOT NULL GROUP BY entity_id").all<{ entity_id: string; views: number }>()).results ?? []);
+      const rollupByEntity = new Map(rollupEntities.map((r) => [r.entity_id, Number(r.views) || 0]));
+      const articleDiscrepancies = articleRows
+        .map((a) => {
+          const articleViews = Number(a.views) || 0;
+          const trackedViews = rollupByEntity.get(a.id) || 0;
+          return { id: a.id, title: a.title, slug: a.slug, articleViews, rollupViews: trackedViews, difference: articleViews - trackedViews };
+        })
+        .filter((a) => a.difference !== 0);
+      const difference = (dbViews?.s ?? 0) - rollupViews;
+      return json({ reconciliation: { totalArticleViews: dbViews?.s ?? 0, totalRollupViews: rollupViews, difference, reconciled: difference === 0, articleDiscrepancies } });
     }
     // /api/admin/articles/:id - PUT/DELETE article (admin)
     if (sub === "articles" && parts[3]) {
@@ -1596,7 +1738,12 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       const repo = new LiveEventsRepository(db as any);
       if (req.method === "GET") {
         if (parts[3]) { const e = await repo.get(parts[3]); return e ? json(e) : notFound("live event not found"); }
-        return json({ events: await repo.list() });
+        const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? "200") || 200, 1), 500);
+        const offset = Math.max(Number(url.searchParams.get("offset") ?? "0") || 0, 0);
+        const totalRow: any = await db.prepare("SELECT COUNT(*) AS c FROM live_events").first();
+        const total = Number(totalRow?.c ?? 0);
+        const events = await repo.list(limit, offset);
+        return json({ events, total, limit, offset });
       }
       if (req.method === "POST") {
         const body = await req.json().catch(() => null);
@@ -1797,22 +1944,202 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       const results = (rows.results as any[]) ?? [];
       return json({ feeds: results, count: results.length });
     }
-    // /api/admin/notifications/broadcast - broadcast notifications (simulated, no external delivery)
-    if (sub === "notifications" && parts[3] === "broadcast") {
-      if (!await requireAdmin(db, getAdminToken(req, url), adminExpected, sessionSecret)) return json({ error: "forbidden" }, 403);
-      if (req.method === "POST") {
-        const body = await req.json().catch(() => null);
-        return json({ sent: 0, simulated: true, note: "broadcast simulated — no external delivery in test environment", status: "ok" });
-      }
-      return json({ sent: 0, simulated: true, status: "ok" });
-    }
     // /api/admin/audit-logs - audit log entries
+    // /api/admin/audit-logs - filtered, paginated audit log query + CSV export (admin+)
     if (sub === "audit-logs") {
       if (!await requireAdmin(db, getAdminToken(req, url), adminExpected, sessionSecret)) return json({ error: "forbidden" }, 403);
-      const limit = Math.min(Number(url.searchParams.get("limit") ?? 50) || 50, 500);
-      const rows = await db.prepare("SELECT id, action, entity_type, entity_id, created_at FROM audit_logs ORDER BY created_at DESC LIMIT ?").bind(limit).all();
-      const results = (rows.results as any[]) ?? [];
-      return json({ logs: results, count: results.length });
+      const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 50) || 50, 1), 500);
+      const page = Math.max(Number(url.searchParams.get("page") ?? 1) || 1, 1);
+      const offset = Math.max((page - 1) * limit, 0);
+      const actor = (url.searchParams.get("actor") || "").trim();
+      const action = (url.searchParams.get("action") || "").trim();
+      const resourceType = (url.searchParams.get("resourceType") || "").trim();
+      const from = (url.searchParams.get("from") || "").trim();
+      const to = (url.searchParams.get("to") || "").trim();
+      const q = (url.searchParams.get("q") || "").trim();
+      const where: string[] = [];
+      const params: unknown[] = [];
+      if (q) {
+        where.push("(actor_name LIKE ? OR action LIKE ? OR summary LIKE ? OR resource_id LIKE ?)");
+        params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+      }
+      if (actor) { where.push("(actor_name LIKE ? OR actor_id LIKE ? OR actor_role LIKE ?)"); params.push(`%${actor}%`, `%${actor}%`, `%${actor}%`); }
+      if (action) { where.push("action=?"); params.push(action); }
+      if (resourceType) { where.push("resource_type=?"); params.push(resourceType); }
+      if (from) { where.push("date(REPLACE(created_at, '\"', '')) >= date(?)"); params.push(from); }
+      if (to) { where.push("date(REPLACE(created_at, '\"', '')) <= date(?)"); params.push(to); }
+      const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+      const selectSql = `SELECT id, actor_id, actor_name, actor_role, action, resource_type, resource_id, summary, metadata, created_at FROM audit_logs ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`;
+      const countSql = `SELECT COUNT(*) AS c FROM audit_logs ${whereSql}`;
+      const rows = await db.prepare(selectSql).bind(...params, String(limit), String(offset)).all<any>();
+      const total = (await db.prepare(countSql).bind(...params).first<{ c: number }>())?.c ?? 0;
+      const logs = (rows.results ?? []).map((r) => ({
+        id: r.id,
+        actorId: r.actor_id,
+        actorName: r.actor_name,
+        actorRole: r.actor_role,
+        action: r.action,
+        resourceType: r.resource_type,
+        resourceId: r.resource_id,
+        summary: r.summary,
+        metadata: r.metadata,
+        createdAt: r.created_at,
+      }));
+      const format = (url.searchParams.get("format") || "").toLowerCase();
+      if (format === "csv") {
+        const esc = (v: unknown) => {
+          const s = v === null || v === undefined ? "" : String(v);
+          return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+        };
+        const header = ["id", "actorId", "actorName", "actorRole", "action", "resourceType", "resourceId", "summary", "createdAt"];
+        const lines = [header.join(",")];
+        for (const l of logs) {
+          lines.push([l.id, l.actorId, l.actorName, l.actorRole, l.action, l.resourceType, l.resourceId, l.summary, l.createdAt].map(esc).join(","));
+        }
+        return new Response(lines.join("\n") + "\n", {
+          status: 200,
+          headers: {
+            "content-type": "text/csv; charset=utf-8",
+            "content-disposition": `attachment; filename="audit-logs-${new Date().toISOString().slice(0, 10)}.csv"`,
+          },
+        });
+      }
+      return json({ logs, count: logs.length, total, page, pageSize: limit, filters: { actor, action, resourceType, from, to } });
+    }
+    // /api/admin/comments/:id - reader comment moderation (admin+) with audit trail
+    if (sub === "comments" && parts[3]) {
+      if (!await requireAdmin(db, getAdminToken(req, url), adminExpected, sessionSecret)) return json({ error: "forbidden" }, 403);
+      const actor = await getSessionUser(db, req, url, adminExpected, sessionSecret);
+      const commentRepo = new ArticleCommentsRepository(db as any);
+      if (req.method === "PATCH") {
+        const body = await req.json().catch(() => null);
+        const status = body?.status;
+        if (status !== "approved" && status !== "hidden") return bad("status must be approved or hidden");
+        const changes = await commentRepo.update(parts[3], status);
+        if (changes === 0) return notFound("comment not found");
+        await auditEvent(db, actor, "comment.moderate", "comment", parts[3], `Comment marked ${status}.`);
+        return json({ ok: true, status });
+      }
+      if (req.method === "DELETE") {
+        const changes = await commentRepo.remove(parts[3]);
+        if (changes === 0) return notFound("comment not found");
+        await auditEvent(db, actor, "comment.delete", "comment", parts[3], "Comment permanently removed.");
+        return json({ ok: true, deleted: parts[3] });
+      }
+      return json({ error: "method not allowed" }, 405);
+    }
+    // /api/admin/reports/export/:dataset — CSV/JSON exports for reports (admin+).
+    if (sub === "reports" && parts[3] === "export") {
+      if (!await requireAdmin(db, getAdminToken(req, url), adminExpected, sessionSecret)) return json({ error: "forbidden" }, 403);
+      const dataset = parts[4] ?? "";
+      const asJson = (url.searchParams.get("format") ?? "csv").toLowerCase() === "json";
+      const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 500) || 500, 1), 5000);
+      const offset = Math.max(Number(url.searchParams.get("offset") ?? 0) || 0, 0);
+      const from = url.searchParams.get("from") || "";
+      const to = url.searchParams.get("to") || "";
+      const rangeWhere: string[] = [];
+      const rangeParams: string[] = [];
+      if (from) { rangeWhere.push("date(REPLACE(created_at, '\"', '')) >= date(?)"); rangeParams.push(from); }
+      if (to) { rangeWhere.push("date(REPLACE(created_at, '\"', '')) <= date(?)"); rangeParams.push(to); }
+      const whereSql = rangeWhere.length ? `WHERE ${rangeWhere.join(" AND ")}` : "";
+      let columns: string[] = [];
+      let selectSql = "";
+      let countSql = "";
+      if (dataset === "articles") {
+        columns = ["id", "slug", "title", "status", "author_name", "category_id", "published_at", "scheduled_at", "views", "created_at", "updated_at"];
+        const articleWhere = `COALESCE(is_deleted,0) != 1${rangeWhere.length ? ` AND ${rangeWhere.join(" AND ")}` : ""}`;
+        selectSql = `SELECT ${columns.join(", ")} FROM articles WHERE ${articleWhere} ORDER BY created_at DESC LIMIT ? OFFSET ?`;
+        countSql = `SELECT COUNT(*) AS c FROM articles WHERE ${articleWhere}`;
+      } else if (dataset === "comments") {
+        columns = ["id", "article_id", "author_name", "author_email", "body", "status", "created_at"];
+        selectSql = `SELECT ${columns.join(", ")} FROM article_comments ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`;
+        countSql = `SELECT COUNT(*) AS c FROM article_comments ${whereSql}`;
+      } else if (dataset === "audit-logs") {
+        columns = ["id", "actor_id", "actor_name", "actor_role", "action", "resource_type", "resource_id", "summary", "created_at"];
+        selectSql = `SELECT ${columns.join(", ")} FROM audit_logs ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`;
+        countSql = `SELECT COUNT(*) AS c FROM audit_logs ${whereSql}`;
+      } else if (dataset === "assignments") {
+        columns = ["id", "article_id", "title", "reporter_id", "reporter_name", "editor_id", "editor_name", "priority", "deadline", "status", "notes", "created_at", "updated_at", "completed_at"];
+        selectSql = `SELECT ${columns.join(", ")} FROM editorial_assignments ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`;
+        countSql = `SELECT COUNT(*) AS c FROM editorial_assignments ${whereSql}`;
+      } else {
+        return bad("Unknown report dataset. Use articles, comments, audit-logs, or assignments.");
+      }
+      const rows = await db.prepare(selectSql).bind(...rangeParams, String(limit), String(offset)).all<Record<string, unknown>>();
+      const total = await db.prepare(countSql).bind(...rangeParams).first<{ c: number }>();
+      const records = (rows.results as Record<string, unknown>[] | undefined) ?? [];
+      const filename = `reports-${dataset}-${new Date().toISOString().slice(0, 10)}.${asJson ? "json" : "csv"}`;
+      if (asJson) {
+        return json({ dataset, count: total?.c ?? 0, limit, offset, rows: records });
+      }
+      return csvResponse(filename, columns, records);
+    }
+    // /api/admin/notifications - inbox, mark-read, and admin broadcast (admin+)
+    if (sub === "notifications") {
+      if (parts[3] === "broadcast") {
+        if (!await requireAdmin(db, getAdminToken(req, url), adminExpected, sessionSecret)) return json({ error: "forbidden" }, 403);
+        if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
+        const body = await req.json().catch(() => null);
+        const title = typeof body?.title === "string" ? body.title.trim() : "";
+        const text = typeof body?.body === "string" ? body.body.trim() : "";
+        const link = typeof body?.link === "string" && body.link.trim() ? body.link.trim() : "/";
+        if (!title) return bad("title required");
+        const audience = body?.audience === "admins" ? ["superadmin", "admin"] : body?.audience === "editors" ? ["superadmin", "admin", "editor"] : null;
+        const userSql = audience
+          ? `SELECT id FROM users WHERE COALESCE(is_active,1)=1 AND role IN (${audience.map(() => "?").join(",")}) ORDER BY id`
+          : "SELECT id FROM users WHERE COALESCE(is_active,1)=1 ORDER BY id";
+        const users = await db.prepare(userSql).bind(...(audience ?? [])).all<any>();
+        const targets = users.results ?? [];
+        const actor = await getSessionUser(db, req, url, adminExpected, sessionSecret);
+        const actorId = actor?.id ?? null;
+        const actorName = actor?.name ?? "Admin";
+        const now = new Date().toISOString();
+        const statements: any[] = [];
+        for (const target of targets) {
+          statements.push(
+            db
+              .prepare("INSERT INTO notifications (id, user_id, title, body, link, type, read, actor_id, actor_name, created_at) VALUES (?,?,?,?,?,?,0,?,?,?)")
+              .bind(`ntf-${crypto.randomUUID()}`, target.id, title, text || null, link, "admin", actorId, actorName, now),
+          );
+        }
+        for (let index = 0; index < statements.length; index += 50) await db.batch(statements.slice(index, index + 50));
+        return json({ sent: targets.length, delivery: "inbox", simulated: false, status: "ok" });
+      }
+      const actor = await getSessionUser(db, req, url, adminExpected, sessionSecret);
+      if (!actor) return json({ error: "forbidden" }, 403);
+      if (!["superadmin", "admin"].includes(actor.role)) return json({ error: "forbidden" }, 403);
+      if (parts[3] === "read-all") {
+        if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
+        const result = await db.prepare("UPDATE notifications SET read=1 WHERE user_id=? AND read=0").bind(actor.id).run();
+        return json({ ok: true, updated: result.meta?.changes ?? 0 });
+      }
+      if (parts[3] && parts[4] === "read") {
+        if (req.method !== "PATCH") return json({ error: "method not allowed" }, 405);
+        const result = await db.prepare("UPDATE notifications SET read=1 WHERE id=? AND user_id=?").bind(parts[3], actor.id).run();
+        if ((result.meta?.changes ?? 0) === 0) return notFound("notification not found");
+        return json({ ok: true });
+      }
+      if (req.method !== "GET") return json({ error: "method not allowed" }, 405);
+      const rows = await db
+        .prepare("SELECT id, title, body, link, type, read, created_at FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 50")
+        .bind(actor.id)
+        .all<any>();
+      const unread = await db
+        .prepare("SELECT COUNT(*) AS c FROM notifications WHERE user_id=? AND read=0")
+        .bind(actor.id)
+        .first<{ c: number }>();
+      return json({
+        notifications: (rows.results ?? []).map((row) => ({
+          id: row.id,
+          title: row.title,
+          body: row.body,
+          link: row.link,
+          type: row.type,
+          read: Boolean(row.read),
+          createdAt: row.created_at,
+        })),
+        unread: unread?.c ?? 0,
+      });
     }
     // /api/admin/posters - generated posters
     if (sub === "posters") {
@@ -2057,7 +2384,70 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
     if (!Array.isArray(o.seoKeywords)) o.seoKeywords = o.seoKeywords ? [o.seoKeywords] : [];
     const views = await repo.incrementViews(row.id);
     o.views = views;
+    // Include author slug for public profile linking when author_id is set
+    // (resolve whether author_id stores authors.id or users.id).
+    if (row.author_id) {
+      const authorRow = await db.prepare("SELECT slug FROM authors WHERE id=? OR user_id=? LIMIT 1").bind(row.author_id, row.author_id).first<{ slug: string }>();
+      if (authorRow) o.authorSlug = authorRow.slug;
+    }
     return json({ article: o, views });
   }
 
+  // /api/news/authors — public author listing (D1 test worker)
+  if (kind === "news" && parts[2] === "authors" && !parts[3]) {
+    const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
+    const limit = Math.min(60, Math.max(1, Number(url.searchParams.get("limit")) || 20));
+    const offset = (page - 1) * limit;
+    const rows = await db.prepare(
+      "SELECT id, legacy_mongo_id, user_id, name, slug, designation, bio, beat, avatar, is_active, public_profile, created_at, updated_at FROM authors WHERE is_active=1 AND public_profile=1 ORDER BY name ASC LIMIT ? OFFSET ?"
+    ).bind(String(limit), String(offset)).all<any>();
+    const totalRow = await db.prepare("SELECT COUNT(*) AS c FROM authors WHERE is_active=1 AND public_profile=1").first<{ c: number }>();
+    const total = totalRow?.c ?? 0;
+    const authors = (rows.results ?? []).map((a: any) => ({
+      id: a.id, name: a.name, slug: a.slug, designation: a.designation, bio: a.bio, beat: a.beat,
+      avatar: a.avatar, userId: a.user_id, createdAt: a.created_at,
+    }));
+    return json({ authors, total, count: authors.length, page, limit });
+  }
+
+  // /api/news/authors/:slug — public author profile + published articles (D1 test worker)
+  if (kind === "news" && parts[2] === "authors" && parts[3]) {
+    const slug = decodeURIComponent(parts[3]);
+    const author = await db.prepare(
+      "SELECT id, legacy_mongo_id, user_id, name, slug, designation, bio, beat, avatar, is_active, public_profile, created_at, updated_at FROM authors WHERE slug=? AND is_active=1 AND public_profile=1 LIMIT 1"
+    ).bind(slug).first<any>();
+    if (!author) return notFound("Author not found.");
+
+    // Published articles by this author (match by author_id FK, fallback to author_name)
+    const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
+    const limit = Math.min(60, Math.max(1, Number(url.searchParams.get("limit")) || 10));
+    const offset = (page - 1) * limit;
+    const articleRows = await db.prepare(
+      "SELECT id, legacy_mongo_id, title, slug, excerpt, primary_image, primary_image_alt, category_id, status, published_at, views, author_id, author_name, created_at FROM articles WHERE COALESCE(is_deleted,0) != 1 AND status IN ('approved','published') AND (author_id=? OR author_name=?) ORDER BY COALESCE(REPLACE(published_at,'\"',''), REPLACE(created_at,'\"','')) DESC LIMIT ? OFFSET ?"
+    ).bind(author.id, author.name, String(limit), String(offset)).all<any>();
+    const totalRow = await db.prepare(
+      "SELECT COUNT(*) AS c FROM articles WHERE COALESCE(is_deleted,0) != 1 AND status IN ('approved','published') AND (author_id=? OR author_name=?)"
+    ).bind(author.id, author.name).first<{ c: number }>();
+    const total = totalRow?.c ?? 0;
+    const camel = (k: string) => k.replace(/([A-Z])/g, "_$1").toLowerCase();
+    const articles = (articleRows.results ?? []).map((r: any) => {
+      const o: any = {};
+      for (const [k, v] of Object.entries(r)) o[camel(k)] = v;
+      o.publishedAt = r.published_at ?? r.created_at ?? null;
+      o.views = r.views ?? 0;
+      o.authorName = r.author_name ?? author.name;
+      return o;
+    });
+
+    return json({
+      author: {
+        id: author.id, name: author.name, slug: author.slug, designation: author.designation,
+        bio: author.bio, beat: author.beat, avatar: author.avatar, userId: author.user_id,
+        createdAt: author.created_at, articleCount: total,
+      },
+      articles, total, count: articles.length, page, limit,
+    });
+  }
+
+  return json({ error: "Not found." }, 404);
 }

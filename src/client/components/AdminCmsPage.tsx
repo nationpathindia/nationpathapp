@@ -60,6 +60,7 @@ import {
   IngestionControlCentreModule,
   ModuleAnalyticsPanel,
   NewsAnalyticsModule,
+  NewsroomWorkspace,
   RssAutomationModule,
   TrendingTopicsDeskModule,
 } from "./AdminCmsSeparatedDesks";
@@ -87,6 +88,16 @@ import {
 } from "./AdminDashboardWidgets";
 import { CategoryTrackerModule } from "./CategoryTracker";
 import {
+  AudienceIntelligenceModule,
+  CategoryIntelligenceModule,
+  ContentQualityModule,
+  NewsPerformanceModule,
+} from "./AdminAnalyticsDesks";
+import { canAccessSection } from "../utils/adminSectionAccess";
+import { NotificationBell } from "./NotificationBell";
+import { ReporterWorkspacePanel } from "./ReporterWorkspacePanel";
+import { ReportsExportsModule } from "./ReportsExportsModule";
+import {
   type AdminOverview,
   AIWritingStudioModule,
   AstroControlModule,
@@ -108,6 +119,7 @@ import type { ElectionRecord } from "../../shared/types";
 
 type AdminSection =
   | "dashboard"
+  | "newsroom"
   | "analytics"
   | "astro-analytics"
   | "posts"
@@ -133,9 +145,15 @@ type AdminSection =
   | "newsletter"
   | "audit"
   | "seo"
+  | "reports"
+  | "reporter"
   | "ai-studio"
   | "subscription-plans"
   | "category-tracker"
+  | "news-performance"
+  | "audience-intelligence"
+  | "category-intelligence"
+  | "content-quality"
   | AdminAdvertisingView;
 
 export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile" | "user"; userId?: string; initialSection?: AdminSection } = {}) {
@@ -154,10 +172,20 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
   const isStaff = Boolean(
     user && ["superadmin", "admin", "editor", "reporter"].includes(user.role)
   );
+  const isReporter = user?.role === "reporter";
+  const canAccess = useCallback(
+    (sectionId: string) => canAccessSection(user?.role, sectionId),
+    [user?.role]
+  );
 
   const sectionLabels: Record<string, string> = {
     dashboard: "Editorial Command Centre",
+    newsroom: "Editorial Command Center",
     analytics: "News & Reporter Analytics",
+    "news-performance": "News Performance",
+    "audience-intelligence": "Audience Intelligence",
+    "category-intelligence": "Category Intelligence",
+    "content-quality": "Content Quality",
     posts: "Article Management",
     breaking: "Breaking Desk & Ticker",
     trending: "Trending & Topics",
@@ -168,6 +196,8 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
     media: "Media Library",
     scheduling: "Scheduled Publishing",
     seo: "SEO & Sitemaps",
+    reports: "Reports & Exports",
+    reporter: "Reporter Workspace",
     "ai-studio": "AI Writing Studio",
     taxonomy: "Categories & Subcategories",
     elections: "Election Master",
@@ -179,8 +209,15 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
     dashboard: "KPIs, audience traffic, publishing activity, category performance, and latest dispatches.",
     posts: "Create, edit, preview, and manage articles across the newsroom queue.",
     analytics: "Traffic, category performance, reporter leaderboard, and publishing trends.",
+    "news-performance": "Lifetime totals, tracked rollups, publishing cadence, reporters, and the latest articles.",
+    "audience-intelligence": "Article pageviews, daily traffic rollups, and top articles. No device/geo/engagement breakdown yet.",
+    "category-intelligence": "Category-level article and view performance, with a documented subcategory-depth limitation.",
+    "content-quality": "Corrections, returns, and the manual editorial feedback log.",
     media: "Upload, organize, and insert media assets into articles.",
     scheduling: "Calendar timeline and upcoming list for future-dated articles.",
+    seo: "Search console settings, sitemaps, and cloud sync.",
+    reports: "Export articles, comments, audit logs, and assignments as CSV or JSON.",
+    reporter: "Your editorial assignments, deadlines, and submission status.",
   };
 
   /* Fallback overview used when /api/admin/overview fails so the Article
@@ -257,6 +294,14 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
     return () => clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    if (isReporter && section !== "reporter") {
+      setSection("reporter");
+      return;
+    }
+    if (!canAccess(section)) setSection("dashboard");
+  }, [isReporter, section, canAccess]);
+
   if (!isStaff || !token) {
     return (
       <main className="news-container py-16 max-w-xl mx-auto">
@@ -295,10 +340,15 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
     items: Array<{ id: AdminSection; label: string; icon: React.ReactNode }>;
   }> = [
     {
+      group: "Newsroom",
+      items: [
+        { id: "newsroom", label: "Editorial Command Center", icon: <LayoutDashboard size={16} /> },
+      ],
+    },
+    {
       group: "Intelligence",
       items: [
         { id: "dashboard", label: "Intelligence Center", icon: <LayoutDashboard size={16} /> },
-        { id: "analytics", label: "News & Reporter Analytics", icon: <BarChart3 size={16} /> },
         { id: "astro-analytics", label: "Astrology Analytics", icon: <Sparkles size={16} /> },
       ],
     },
@@ -372,7 +422,26 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
         { id: "seo", label: "SEO & Sitemaps", icon: <Globe size={16} /> },
       ],
     },
+    {
+      group: "Reporting",
+      items: [
+        { id: "reports", label: "Reports & Exports", icon: <Download size={16} /> },
+      ],
+    },
+    {
+      group: "Reporter",
+      items: [
+        { id: "reporter", label: "Reporter Workspace", icon: <Briefcase size={16} /> },
+      ],
+    },
   ];
+
+  const visibleNavGroups = navGroups
+    .map((grp) => ({
+      ...grp,
+      items: grp.items.filter((item) => (item.id !== "reporter" || isReporter) && canAccess(item.id)),
+    }))
+    .filter((grp) => grp.items.length > 0);
 
   const deletePoster = async (id: string) => {
     const res = await fetch(`/api/admin/posters/${id}`, {
@@ -406,7 +475,7 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
             </button>
           </div>
           <div className="cms2-sidebar-nav flex-1 overflow-y-auto p-1 space-y-0.5">
-            {navGroups.map((grp) => {
+            {visibleNavGroups.map((grp) => {
               const expanded = expandedGroups[grp.group] !== false;
               const visibleItems = navQuery.trim() ? grp.items.filter((i) => i.label.toLowerCase().includes(navQuery.trim().toLowerCase())) : grp.items;
               return (
@@ -470,19 +539,12 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
               <div className="cms2-page-meta hidden lg:flex gap-4">
                 <div className="flex flex-col items-end">
                   <div className="flex items-baseline gap-1">
-                    <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)]">Local Time</p>
-                    <p className="text-sm font-mono tabular-nums font-medium text-[var(--cms2-heading)]">{now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p>
-                  </div>
-                  <div className="flex items-baseline gap-1 mt-1">
                     <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)]">Editorial (IST)</p>
                     <p className="text-sm font-mono tabular-nums font-medium text-[var(--cms2-primary)]">{now.toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })} IST</p>
                   </div>
                   <p className="text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mt-2">{now.toLocaleDateString("en-IN", { weekday: "short", day: "2-digit", month: "short" })}</p>
                 </div>
-                <div className="cms2-notification-bell" aria-label="Notifications" role="button" tabIndex={0}>
-                  <Bell size={18} />
-                  <span className="cms2-notification-badge" aria-hidden="true" />
-                </div>
+                {!isReporter && <NotificationBell token={token} showToast={showToast} />}
                 <button type="button" onClick={() => logout()} className="px-3 py-2 rounded-lg text-sm font-medium text-[var(--cms2-text-muted)] hover:text-[var(--cms2-danger)] hover:bg-[var(--cms2-danger-soft)] transition">Sign out</button>
               </div>
               {/* Mobile: collapsed sidebar trigger + profile */}
@@ -510,6 +572,7 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
                 onAnalytics={() => setSection("analytics")}
                 onReports={() => setSection("reports")}
                 onSeoSitemap={() => setSection("seo")}
+                analyticsEnabled={canAccess("analytics")}
               />
 
               {/* Main: Audience Traffic + Publishing Cadence charts side by side */}
@@ -676,6 +739,7 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
             <>
             <SchedulingModule
               scheduledArticles={[]}
+              categories={overview.categories ?? []}
               token={token}
               showToast={showToast}
               reload={reloadAll}
@@ -821,15 +885,21 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
             />
           )}
 
-          {/* 14. NEWS & REPORTER ANALYTICS */}
-          {section === "analytics" && dashboard && overview && (
-            <>
-              <NewsAnalyticsModule dashboard={dashboard} overview={overview} token={token} />
-              <div className="mt-6">
-                <ModuleAnalyticsPanel token={token} module={null} title="All-Module Durable Event Analytics (AN-3)" />
-              </div>
-            </>
+          {/* 14. NEWSROOM UNIFIED WORKSPACE */}
+          {section === "newsroom" && dashboard && overview && (
+            <NewsroomWorkspace dashboard={dashboard} overview={overview} token={token} onOpenSection={setSection} openStory={openStory} currentUser={user ?? undefined} />
           )}
+
+          {/* 14. NEWS & REPORTER ANALYTICS — Newsroom Workspace */}
+          {section === "analytics" && canAccess("analytics") && dashboard && overview && (
+            <NewsroomWorkspace dashboard={dashboard} overview={overview} token={token} onOpenSection={setSection} openStory={openStory} currentUser={user ?? undefined} />
+          )}
+
+          {/* 14A. DEDICATED ANALYTICS DESKS (News Performance, Audience, Category, Content Quality) */}
+          {section === "news-performance" && canAccess("news-performance") && <NewsPerformanceModule token={token} />}
+          {section === "audience-intelligence" && canAccess("audience-intelligence") && <AudienceIntelligenceModule token={token} />}
+          {section === "category-intelligence" && canAccess("category-intelligence") && <CategoryIntelligenceModule token={token} />}
+          {section === "content-quality" && canAccess("content-quality") && <ContentQualityModule token={token} showToast={showToast} />}
 
           {/* 14B. ASTROLOGY ANALYTICS (SEPARATE FROM NEWS) */}
           {section === "astro-analytics" && overview && (
@@ -853,7 +923,6 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
           {section === "audit" && overview && (
             <>
             <AuditLogsAndCommentsModule
-              auditLogs={overview.auditLogs || []}
               comments={overview.articleComments || []}
               token={token}
               showToast={showToast}
@@ -866,6 +935,16 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
           {/* 16. SEO SETTINGS, SITEMAPS & SUPABASE CLOUD SYNC */}
           {section === "seo" && overview && (
             <SeoAndMigratorModule overview={overview} token={token} showToast={showToast} reload={reloadAll} />
+          )}
+
+          {/* 16B. REPORTS & EXPORTS */}
+          {section === "reports" && (
+            <ReportsExportsModule token={token} showToast={showToast} reload={reloadAll} />
+          )}
+
+          {/* 16C. REPORTER WORKSPACE (reporter-scoped) */}
+          {section === "reporter" && (
+            <ReporterWorkspacePanel token={token} showToast={showToast} reload={reloadAll} />
           )}
 
           {/* 17. DYNAMIC ADVERTISING MANAGEMENT SUITE (ALL 17 VIEWS) */}

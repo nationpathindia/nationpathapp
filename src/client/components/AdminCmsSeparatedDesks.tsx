@@ -27,6 +27,10 @@ import {
   TrendingUp,
   Upload,
   X,
+  CalendarClock,
+  ClipboardPlus,
+  Flame,
+  Newspaper,
 } from "lucide-react";
 import {
   AdsOverview,
@@ -57,6 +61,8 @@ import type {
 } from "../../shared/types";
 
 import { CmsConfirmDialog } from "./CmsInteraction";
+import { NpErrorState } from "./NpErrorState";
+import { classifyError, type ClassifiedError } from "../../shared/utils/errorClassifier";
 
 export interface SeparateNewsAnalytics {
   totalArticles: number;
@@ -151,8 +157,11 @@ export function BreakingDeskModule({ overview, token, showToast, reload }: DeskP
       if (res.ok) {
         setPushTitle("");
         setPushBody("");
+        const sent = Number(json?.sent ?? 0);
         showToast(
-          `Breaking Web Push sent (${json.provider === "fcm_v1" ? "FCM Live" : "Preview"} · ${json.subscriberCount} devices).`
+          json?.delivery === "inbox"
+            ? `Inbox notifications created for ${sent} users. External push delivery is not configured.`
+            : `Broadcast accepted for ${sent} recipients.`
         );
         await reload();
       } else {
@@ -214,10 +223,13 @@ export function BreakingDeskModule({ overview, token, showToast, reload }: DeskP
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Bell size={17} className="cms2-text-danger" />
-            <h2 className="cms2-h2">Breaking News Web Push Broadcast (Firebase FCM v1)</h2>
+            <h2 className="cms2-h2">Breaking News Web Push / Inbox Broadcast</h2>
           </div>
           <span className="cms2-font-mono cms2-text-danger">LIVE ALERT DESK</span>
         </div>
+        <p className="cms2-caption">
+          External push delivery requires FCM configuration. Broadcast creates in-app notifications for the selected audience now.
+        </p>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <input
             type="text"
@@ -3501,37 +3513,10 @@ export function NewsAnalyticsModule({
                     </p>
                   </div>
                 )}
-                <h3 className="cms2-h3 mt-4 mb-2">Reporter Leaderboard (genuine attribution only)</h3>
-                {report.reporters.length === 0 ? (
-                  <p className="cms2-caption py-2">
-                    No articles with genuine reporter attribution in the database.
-                    {report.unattributed.articles > 0 &&
-                      ` ${fmt(report.unattributed.articles)} article(s) are unattributed.`}
-                  </p>
-                ) : (
-                  <table className="cms2-table w-full text-xs text-left">
-                    <thead>
-                      <tr className="border-b border-[var(--cms2-border)] uppercase cms2-text-muted">
-                        <th className="py-1.5 pr-3">Reporter</th>
-                        <th className="py-1.5 pr-3 text-right">Articles</th>
-                        <th className="py-1.5 text-right">Lifetime Views</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--cms2-border)]">
-                      {report.reporters.slice(0, 10).map((r) => (
-                        <tr key={r.name}>
-                          <td className="py-1.5 pr-3 font-semibold cms2-text">{r.name}</td>
-                          <td className="py-1.5 pr-3 text-right font-mono tabular-nums">{r.articles}</td>
-                          <td className="py-1.5 text-right font-mono tabular-nums">{fmt(r.lifetimeViews)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
                 {report.unattributed.articles > 0 && (
                   <p className="cms2-caption mt-2">
                     Unattributed: {fmt(report.unattributed.articles)} article(s) ({fmt(report.unattributed.lifetimeViews)}{" "}
-                    lifetime views) — no genuine author recorded; never inferred.
+                    lifetime views) — no genuine author recorded; never inferred. Full leaderboard in Contributors Intelligence.
                   </p>
                 )}
               </div>
@@ -3635,9 +3620,8 @@ export function NewsAnalyticsModule({
 
       <div className="cms2-metric-grid">
         {[
-          { label: report ? "Lifetime Views (whole corpus)" : "Total News Views", value: fmt(report ? (report.lifetime?.totalViews ?? news?.totalViews ?? 0) : (news?.totalViews ?? 0)) },
           { label: report ? "Approved Articles (database)" : "Approved Articles", value: String(report ? (report.lifetime?.approvedCount ?? news?.approvedArticles ?? 0) : (news?.approvedArticles ?? 0)) },
-          { label: "Breaking / Flash", value: String(news?.breakingCount ?? 0) },
+          { label: "Breaking / Flash (all-time)", value: String(news?.breakingCount ?? 0) },
           { label: report ? "Lifetime Reactions (database)" : "Reader Reactions", value: fmt(report ? (report.lifetime?.totalReactions ?? news?.totalReactions ?? 0) : (news?.totalReactions ?? 0)) },
           { label: "Stories Views", value: fmt(news?.storiesViews ?? 0) },
         ].map((kpi) => (
@@ -3648,61 +3632,10 @@ export function NewsAnalyticsModule({
         ))}
       </div>
 
-      <div className="grid xl:grid-cols-2 gap-5">
-        <TrafficChart
-          data={
-            report?.tracked?.dailySeries?.length
-              ? report.tracked.dailySeries.slice(-30).map((d) => ({ label: d.date.slice(5), views: d.views }))
-              : dashboard.charts?.dailyViews ?? []
-          }
-          data90={dashboard.charts?.dailyViews90 ?? []}
-          lifetimeData={dashboard.charts?.lifetimeViews ?? []}
-        />
-        <PublishingTrend
-          data={dashboard.charts.publishingTrend}
-          dailyData={dashboard.charts.publishingDaily}
-          lifetimeData={dashboard.charts.publishingLifetime}
-        />
-      </div>
-
       <ViewReconciliationWidget token={token} />
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <section className="lg:col-span-7 cms2-card p-6 space-y-4 overflow-x-auto">
-          <div className="flex items-center gap-2">
-            <Activity size={17} className="cms2-text-muted" />
-            <h2 className="cms2-h2">Reporter & Bureau Leaderboard</h2>
-          </div>
-          <table className="cms2-table w-full text-xs text-left">
-            <thead>
-              <tr className="border-b border-[var(--cms2-border)] uppercase cms2-text-muted">
-                <th className="py-2 pr-4">Reporter / Desk</th>
-                <th className="py-2 pr-4 text-right">Articles</th>
-                <th className="py-2 pr-4 text-right">Breaking</th>
-                <th className="py-2 pr-4 text-right">Views</th>
-                <th className="py-2 text-right">Shares</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--cms2-border)]">
-              {(report
-                ? report.reporters.map((r) => ({ name: r.name, articles: r.articles, views: r.lifetimeViews, shares: r.shares, breakingCount: -1 }))
-                : (news?.reporters || [])
-              ).map((rep) => (
-                <tr key={rep.name}>
-                  <td className="py-2.5 pr-4 font-semibold cms2-text-muted">{rep.name}</td>
-                  <td className="py-2.5 pr-4 text-right font-mono tabular-nums">{rep.articles}</td>
-                  <td className="py-2.5 pr-4 text-right font-mono tabular-nums">{rep.breakingCount >= 0 ? rep.breakingCount : "—"}</td>
-                  <td className="py-2.5 pr-4 text-right font-mono font-bold tabular-nums">
-                    {fmt(rep.views)}
-                  </td>
-                  <td className="py-2.5 text-right font-mono tabular-nums">{rep.shares}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
-
-        <section className="lg:col-span-5 cms2-card p-6 space-y-4 overflow-x-auto">
+      <div className="grid grid-cols-1 gap-6">
+        <section className="cms2-card p-6 space-y-4 overflow-x-auto">
           <h2 className="cms2-h2">Category Readership</h2>
           <table className="cms2-table w-full text-xs text-left">
             <thead>
@@ -4235,6 +4168,2067 @@ export function IngestionControlCentreModule({ overview, token, showToast, reloa
               <div className="pt-2 border-t border-slate-200">
                 <p className="cms2-h3 text-sm mb-1">Full Log (JSON)</p>
                 <pre className="cms2-card p-3 rounded-lg text-[10px] cms2-font-mono max-h-64 overflow-auto">{JSON.stringify(selectedLog, null, 2)}</pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ========================================================================
+   NEWSROOM WORKSPACE — News & Reporter Analytics section only
+   D1-backed editorial queue, KPI cards, compact performance.
+   Assignment CRUD backend schema is missing; Create Assignment is shown
+   as a disabled/placeholder action that reports the gap truthfully.
+   ======================================================================== */
+
+/* ========================================================================
+   NEWSROOM WORKSPACE — News & Reporter Analytics section only
+   Complete editorial workspace: header, KPI cards, editorial queue,
+   assignment desk, news performance, quick insights, quick actions.
+   Connects to /api/admin/editorial/* (D1-backed). Role-aware: editors
+   see newsroom view; reporters see personal workspace.
+   ======================================================================== */
+
+export function NewsroomWorkspace({ dashboard, overview, token, onOpenSection, openStory, currentUser }: { dashboard: any; overview: SeparatedDeskOverview; token: string; onOpenSection?: (s: string) => void; openStory?: (slug: string) => void; currentUser?: { id?: string; role?: string } | null }) {
+  // Resolve identity/role from the authenticated session FIRST. The overview
+  // payload does not reliably carry currentUserId/currentUserRole, and falling
+  // back to a hardcoded "reporter" misclassified editors (causing 403 on the
+  // reporter-only /me/assignments endpoint and a false migration-019 banner).
+  const userId = currentUser?.id || (overview as any)?.currentUserId || "";
+  const userRole = currentUser?.role || (overview as any)?.currentUserRole || "reporter";
+  const isEditor = userRole === "editor" || userRole === "admin" || userRole === "superadmin";
+  const isEditorPlus = isEditor;
+  const isAdminPlus = userRole === "superadmin" || userRole === "admin";
+  const isReporter = userRole === "reporter";
+
+  const articles: any[] = (overview?.articles || []).filter((a) => !a?.is_deleted && a?.status);
+  const now = new Date();
+  // Single authoritative clock/date source: Asia/Kolkata (IST) via Intl (no manual offset, no local-tz fallback).
+  const istKeyFmt = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" });
+  const istKey = (d: Date) => istKeyFmt.format(d);
+  const todayKey = istKey(now);
+
+  const drafts = articles.filter((a) => a.status === "draft").length;
+  const pending = articles.filter((a) => a.status === "pending").length;
+  const approved = articles.filter((a) => a.status === "approved").length;
+  const published = articles.filter((a) => a.status === "published" || a.status === "approved").length;
+  const publishedToday = articles.filter((a) => (a.status === "published" || a.status === "approved") && String(a.published_at || a.created_at || "").slice(0, 10) === todayKey).length;
+  const needsCorrection = articles.filter((a) => a.status === "returned").length;
+
+  const myArticles = articles.filter((a) => a.authorId === userId || a.author_name === (overview as any)?.currentUserName);
+  const myPending = myArticles.filter((a) => a.status === "pending").length;
+  const myDrafts = myArticles.filter((a) => a.status === "draft").length;
+  const myPublished = myArticles.filter((a) => a.status === "published" || a.status === "approved").length;
+  const myReturned = myArticles.filter((a) => a.status === "returned").length;
+
+  /* ----- Assignment state ----- */
+  const [assignments, setAssignments] = useState<any[]>([]);
+  const [assignmentsLoading, setAssignmentsLoading] = useState(false);
+  const [assignmentsError, setAssignmentsError] = useState<string | null>(null);
+  const [backendReady, setBackendReady] = useState<boolean | null>(null);
+  const [schemaMissing, setSchemaMissing] = useState(false);
+  const [formError, setFormError] = useState<{ error: ClassifiedError; onRetry?: () => void } | null>(null);
+  const pendingStatusRef = useRef<{ id: string; status: string } | null>(null);
+  const pendingReassignRef = useRef<{ id: string; reporterId: string } | null>(null);
+  const pendingFeedbackRef = useRef<string | null>(null);
+
+  /* ----- Team role / status change with classified inline errors ----- */
+  const handleRoleChange = async () => {
+    if (!roleModal) return;
+    setRoleBusy((p) => ({ ...p, [roleModal.id]: true }));
+    setFormError(null);
+    try {
+      const res = await fetch(`/api/admin/team/${roleModal.id}/role`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ role: roleModal.role }),
+      });
+      if (res.ok) {
+        setRoleModal(null);
+        void loadTeam();
+      } else {
+        const body = await res.json().catch(() => ({}));
+        setFormError({ error: classifyError({ status: res.status, body, isIdempotent: false }), onRetry: retryUpdateAssignmentStatus });
+      }
+    } catch (err) {
+      setFormError({ error: classifyFetchError(err, { isIdempotent: false }), onRetry: retryUpdateAssignmentStatus });
+    } finally {
+      setRoleBusy((p) => { const { [roleModal.id]: _, ...rest } = p; return rest; });
+    }
+  };
+
+  const handleStatusChange = async () => {
+    if (!statusModal) return;
+    setStatusBusy((p) => ({ ...p, [statusModal.id]: true }));
+    setFormError(null);
+    try {
+      const res = await fetch(`/api/admin/team/${statusModal.id}/status`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ isActive: !statusModal.isActive }),
+      });
+      if (res.ok) {
+        setStatusModal(null);
+        void loadTeam();
+      } else {
+        const body = await res.json().catch(() => ({}));
+        setFormError({ error: classifyError({ status: res.status, body, isIdempotent: false }), onRetry: handleStatusChange });
+      }
+    } catch (err) {
+      setFormError({ error: classifyFetchError(err, { isIdempotent: false }), onRetry: handleStatusChange });
+    } finally {
+      setStatusBusy((p) => { const { [statusModal.id]: _, ...rest } = p; return rest; });
+    }
+  };
+  const [queueFilter, setQueueFilter] = useState<"all" | "pending" | "returned" | "approved" | "draft">("all");
+
+  /* ----- Editorial Queue server-side state ----- */
+  const [queueArticles, setQueueArticles] = useState<any[]>([]);
+  const [queueCount, setQueueCount] = useState(0);
+  const [queueStatusCounts, setQueueStatusCounts] = useState<Record<string, number>>({});
+  const [queuePage, setQueuePage] = useState(1);
+  const [queuePageSize, setQueuePageSize] = useState(10);
+  const [queueSearch, setQueueSearch] = useState("");
+  const [queueStatus, setQueueStatus] = useState("");
+  const [queueCategory, setQueueCategory] = useState("");
+  const [queueAuthor, setQueueAuthor] = useState("");
+  const [queueReporterId, setQueueReporterId] = useState("");
+  const [queueDateFrom, setQueueDateFrom] = useState("");
+  const [queueDateTo, setQueueDateTo] = useState("");
+  const [queueSort, setQueueSort] = useState<"newest" | "oldest" | "most-viewed" | "least-viewed">("newest");
+  const [queueLoading, setQueueLoading] = useState(false);
+  const [queueError, setQueueError] = useState<string | null>(null);
+
+  const queueTotalPages = Math.max(1, Math.ceil(queueCount / queuePageSize));
+
+  const categoriesList: Array<{ id: string; name: string }> = [];
+  for (const c of (overview?.categories || [])) {
+    if (c.id && c.name) categoriesList.push({ id: c.id, name: c.name });
+  }
+
+  const authorsList: Array<{ id: string; name: string }> = [];
+  for (const a of (overview?.authors || [])) {
+    if (a.id && a.name) authorsList.push({ id: a.id, name: a.name });
+  }
+
+  const loadQueue = useCallback(async () => {
+    if (!token) return;
+    setQueueLoading(true);
+    setQueueError(null);
+    try {
+      const params = new URLSearchParams();
+      params.set("limit", String(queuePageSize));
+      params.set("page", String(queuePage));
+      if (queueSearch) params.set("search", queueSearch);
+      if (queueStatus) params.set("status", queueStatus);
+      if (queueCategory) params.set("category", queueCategory);
+      if (queueAuthor) params.set("author", queueAuthor);
+      if (queueReporterId) params.set("reporterId", queueReporterId);
+      if (queueDateFrom) params.set("dateFrom", queueDateFrom);
+      if (queueDateTo) params.set("dateTo", queueDateTo);
+      params.set("sort", queueSort);
+      if (isReporter) params.set("reporterId", userId);
+
+      const res = await fetch(`/api/admin/editorial/queue?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) {
+        setQueueError(`Queue API returned ${res.status}.`);
+        setQueueLoading(false);
+        return;
+      }
+      const json = await res.json();
+      setQueueArticles(Array.isArray(json.articles) ? json.articles : []);
+      setQueueCount(typeof json.count === "number" ? json.count : 0);
+      setQueueStatusCounts(json.statusCounts && typeof json.statusCounts === "object" ? json.statusCounts : {});
+      if (typeof json.totalPages === "number" && queuePage > json.totalPages && json.totalPages > 0) {
+        setQueuePage(json.totalPages);
+      }
+    } catch {
+      setQueueError("Queue API unreachable. Check your connection.");
+    } finally {
+      setQueueLoading(false);
+    }
+  }, [token, userId, isReporter, queuePage, queuePageSize, queueSearch, queueStatus, queueCategory, queueAuthor, queueReporterId, queueDateFrom, queueDateTo, queueSort]);
+
+  useEffect(() => {
+    void loadQueue();
+  }, [loadQueue]);
+  const [reporterTab, setReporterTab] = useState<"assignments" | "submissions" | "corrections" | "completed">("assignments");
+  const [openCreate, setOpenCreate] = useState(false);
+  const [openReassign, setOpenReassign] = useState<string | null>(null);
+  const [openFeedback, setOpenFeedback] = useState<string | null>(null);
+  const [createBusy, setCreateBusy] = useState(false);
+  const [updateBusy, setUpdateBusy] = useState<Record<string, boolean>>({});
+  const [reassignBusy, setReassignBusy] = useState(false);
+  const [createTitle, setCreateTitle] = useState("");
+  const [createArticleId, setCreateArticleId] = useState("");
+  const [createReporterId, setCreateReporterId] = useState("");
+  const [createPriority, setCreatePriority] = useState("normal");
+  const [createDeadline, setCreateDeadline] = useState("");
+  const [createNotes, setCreateNotes] = useState("");
+  const [reassignReporterId, setReassignReporterId] = useState("");
+  const [feedbackBody, setFeedbackBody] = useState("");
+  const [assignPage, setAssignPage] = useState(1);
+  const [assignPageSize, setAssignPageSize] = useState(20);
+  const [assignCount, setAssignCount] = useState(0);
+  const [assignFilters, setAssignFilters] = useState({ status: "", reporterId: "", priority: "", deadlineFrom: "", deadlineTo: "", overdue: false, search: "" });
+  const [workload, setWorkload] = useState<any[]>([]);
+  const [selectedAssignment, setSelectedAssignment] = useState<any>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [feedbackList, setFeedbackList] = useState<any[]>([]);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [confirmState, setConfirmState] = useState<{ message: string; action?: () => void } | null>(null);
+  const [loadingSkeletons, setLoadingSkeletons] = useState(false);
+  const [contribOverview, setContribOverview] = useState<any>(null);
+  const [contribLoading, setContribLoading] = useState(false);
+  const [contribError, setContribError] = useState<string | null>(null);
+  const [contribLeaderboard, setContribLeaderboard] = useState<any[]>([]);
+  const [contribPage, setContribPage] = useState(1);
+  const [contribPageSize, setContribPageSize] = useState(20);
+  const [contribCount, setContribCount] = useState(0);
+  const [contribSort, setContribSort] = useState("views");
+  const [contribSearch, setContribSearch] = useState("");
+  const [contribProfile, setContribProfile] = useState<any>(null);
+  const [contribProfileLoading, setContribProfileLoading] = useState(false);
+  const [contribProfileError, setContribProfileError] = useState<string | null>(null);
+  const [contribProfileOpen, setContribProfileOpen] = useState(false);
+
+  /* ----- Editorial Team state ----- */
+  const [teamLoading, setTeamLoading] = useState(false);
+  const [teamError, setTeamError] = useState<string | null>(null);
+  const [team, setTeam] = useState<any[]>([]);
+  const [teamCount, setTeamCount] = useState(0);
+  const [teamPage, setTeamPage] = useState(1);
+  const [teamPageSize, setTeamPageSize] = useState(20);
+  const [teamRoleFilter, setTeamRoleFilter] = useState("");
+  const [teamStatusFilter, setTeamStatusFilter] = useState("");
+  const [teamSearch, setTeamSearch] = useState("");
+  const [teamMember, setTeamMember] = useState<any>(null);
+  const [teamMemberLoading, setTeamMemberLoading] = useState(false);
+  const [teamMemberError, setTeamMemberError] = useState<string | null>(null);
+  const [teamMemberOpen, setTeamMemberOpen] = useState(false);
+  const [roleModal, setRoleModal] = useState<{ id: string; name: string; role: string } | null>(null);
+  const [statusModal, setStatusModal] = useState<{ id: string; name: string; isActive: boolean } | null>(null);
+  const [roleBusy, setRoleBusy] = useState<Record<string, boolean>>({});
+  const [statusBusy, setStatusBusy] = useState<Record<string, boolean>>({});
+
+  const loadTeam = useCallback(async () => {
+    if (!token) return;
+    setTeamLoading(true);
+    setTeamError(null);
+    try {
+      const params = new URLSearchParams();
+      params.set("limit", String(teamPageSize));
+      params.set("page", String(teamPage));
+      if (teamRoleFilter) params.set("role", teamRoleFilter);
+      if (teamStatusFilter) params.set("status", teamStatusFilter);
+      if (teamSearch) params.set("search", teamSearch);
+      const res = await fetch(`/api/admin/team?${params.toString()}`, { headers: { Authorization: `Bearer ${token}` } });
+      if (!res.ok) { setTeamError(`Team API returned ${res.status}`); return; }
+      const json = await res.json();
+      setTeam(Array.isArray(json.team) ? json.team : []);
+      setTeamCount(typeof json.count === "number" ? json.count : 0);
+    } catch {
+      setTeamError("Team API unreachable.");
+    } finally {
+      setTeamLoading(false);
+    }
+  }, [token, teamPage, teamPageSize, teamRoleFilter, teamStatusFilter, teamSearch]);
+
+  const loadContributorProfile = useCallback(async (authorName: string) => {
+    if (!token) return;
+    setContribProfileLoading(true);
+    setContribProfileError(null);
+    try {
+      const res = await fetch(`/api/admin/contributors/${encodeURIComponent(authorName)}`, { headers: { Authorization: `Bearer ${token}` } });
+      if (!res.ok) throw new Error(`${res.status}`);
+      const json = await res.json();
+      setContribProfile(json.profile);
+    } catch {
+      setContribProfileError("Failed to load contributor profile.");
+    } finally {
+      setContribProfileLoading(false);
+    }
+  }, [token]);
+
+  const loadTeamMember = useCallback(async (id: string) => {
+    if (!token) return;
+    setTeamMemberLoading(true);
+    setTeamMemberError(null);
+    setTeamMember(null);
+    try {
+      const res = await fetch(`/api/admin/team/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${token}` } });
+      if (!res.ok) throw new Error(`${res.status}`);
+      const json = await res.json();
+      setTeamMember(json.member);
+    } catch {
+      setTeamMemberError("Failed to load team member.");
+    } finally {
+      setTeamMemberLoading(false);
+    }
+  }, [token]);
+
+  const loadContributors = useCallback(async () => {
+    if (!token) return;
+    setContribLoading(true);
+    setContribError(null);
+    try {
+      const res = await fetch("/api/admin/contributors/overview", { headers: { Authorization: `Bearer ${token}` } });
+      if (!res.ok) { setContribError(`Contributors API returned ${res.status}`); return; }
+      const json = await res.json();
+      setContribOverview(json.overview);
+      const params = new URLSearchParams();
+      params.set("limit", String(contribPageSize));
+      params.set("page", String(contribPage));
+      params.set("sort", contribSort);
+      if (contribSearch) params.set("search", contribSearch);
+      const lb = await fetch(`/api/admin/contributors/leaderboard?${params.toString()}`, { headers: { Authorization: `Bearer ${token}` } });
+      if (lb.ok) {
+        const lbj = await lb.json();
+        setContribLeaderboard(Array.isArray(lbj.contributors) ? lbj.contributors : []);
+        setContribCount(typeof lbj.count === "number" ? lbj.count : 0);
+      }
+    } catch {
+      setContribError("Contributors API unreachable.");
+    } finally {
+      setContribLoading(false);
+    }
+  }, [token, contribPage, contribPageSize, contribSort, contribSearch]);
+
+  useEffect(() => {
+    void loadContributors();
+  }, [loadContributors]);
+
+  useEffect(() => {
+    void loadTeam();
+  }, [loadTeam]);
+
+  /* ----- Publishing targets (Phase 2 — Editorial Overview) ----- */
+  const [dailyTarget, setDailyTarget] = useState(30);
+  const [weeklyTarget, setWeeklyTarget] = useState(210);
+  const [monthlyTarget, setMonthlyTarget] = useState(900);
+
+  const reporters: Array<{ id: string; name: string }> = [];
+  const reportersById = new Map<string, string>();
+  for (const u of (overview?.users || [])) {
+    if (u.role === "reporter" && u.id && u.name) {
+      reporters.push({ id: u.id, name: u.name });
+      reportersById.set(u.id, u.name);
+    }
+  }
+
+  const publishableArticles: Array<{ id: string; title: string; slug: string; status: string }> = (overview?.articles || [])
+    .filter((a) => !a?.is_deleted && (a.status === "draft" || a.status === "pending"))
+    .map((a) => ({ id: a.id, title: a.title || "Untitled", slug: a.slug || "", status: a.status }));
+
+  const fetchWorkload = useCallback(async () => {
+    if (!token || isReporter) return;
+    try {
+      const res = await fetch("/api/admin/editorial/workload/reporter", { headers: { Authorization: `Bearer ${token}` } });
+      if (res.ok) {
+        const json = await res.json();
+        setWorkload(Array.isArray(json.reporters) ? json.reporters : []);
+      }
+    } catch { /* non-fatal */ }
+  }, [token, isReporter]);
+
+  const loadAssignments = useCallback(async () => {
+    if (!token) return;
+    setAssignmentsLoading(true);
+    setAssignmentsError(null);
+    try {
+      let url: string;
+      if (isReporter) {
+        url = "/api/admin/editorial/me/assignments";
+      } else {
+        const p = new URLSearchParams();
+        p.set("limit", String(assignPageSize));
+        p.set("offset", String((assignPage - 1) * assignPageSize));
+        if (assignFilters.status) p.set("status", assignFilters.status);
+        if (assignFilters.reporterId) p.set("reporterId", assignFilters.reporterId);
+        if (assignFilters.priority) p.set("priority", assignFilters.priority);
+        if (assignFilters.deadlineFrom) p.set("deadlineFrom", assignFilters.deadlineFrom);
+        if (assignFilters.deadlineTo) p.set("deadlineTo", assignFilters.deadlineTo);
+        if (assignFilters.overdue) p.set("overdue", "1");
+        if (assignFilters.search) p.set("search", assignFilters.search);
+        url = `/api/admin/editorial/assignments?${p.toString()}`;
+      }
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        const classified = classifyError({ status: res.status, body, isIdempotent: true });
+        const detail = `${body?.message || ""} ${body?.error || ""} ${classified.message}`;
+        const missingTables = res.status >= 500 && /no such table|no such column|editorial_assignments|editorial_feedback/i.test(detail);
+        setSchemaMissing(missingTables);
+        setBackendReady(false);
+        setAssignmentsError(classified.message);
+        setFormError({ error: classified, onRetry: loadAssignments });
+        return;
+      }
+      const json = await res.json();
+      setAssignments(Array.isArray(json.assignments) ? json.assignments : []);
+      setAssignCount(typeof json.count === "number" ? json.count : 0);
+      setBackendReady(true);
+      setFormError(null);
+      if (typeof json.totalPages === "number" && assignPage > json.totalPages && json.totalPages > 0) {
+        setAssignPage(json.totalPages);
+      }
+      if (!isReporter) {
+        void fetchWorkload();
+      }
+    } catch (err) {
+      setSchemaMissing(false);
+      setBackendReady(false);
+      const classified = classifyFetchError(err, { isIdempotent: true });
+      setAssignmentsError(classified.message);
+      setFormError({ error: classified, onRetry: loadAssignments });
+    } finally {
+      setAssignmentsLoading(false);
+    }
+  }, [token, isReporter, assignPage, assignPageSize, assignFilters]);
+
+  const activeCount = assignments.filter((a) => ["open", "in_progress", "submitted"].includes(a.status)).length;
+  const overdueCount = assignments.filter((a) => a.deadline && new Date(a.deadline) < now && !["completed", "cancelled"].includes(a.status)).length;
+
+  useEffect(() => {
+    void loadAssignments();
+  }, [loadAssignments]);
+
+  const openAssignmentDetails = async (a: any) => {
+    setSelectedAssignment(a);
+    setDetailsOpen(true);
+    setDetailLoading(true);
+    setDetailError(null);
+    setFeedbackList([]);
+    try {
+      const res = await fetch(`/api/admin/editorial/assignments/${a.id}`, { headers: { Authorization: `Bearer ${token}` } });
+      if (!res.ok) throw new Error(`${res.status}`);
+      const json = await res.json();
+      setSelectedAssignment(json.assignment);
+      const fb = await fetch(`/api/admin/editorial/assignments/${a.id}/feedback`, { headers: { Authorization: `Bearer ${token}` } });
+      if (fb.ok) {
+        const fbj = await fb.json();
+        setFeedbackList(Array.isArray(fbj.feedback) ? fbj.feedback : []);
+      }
+    } catch {
+      setDetailError("Failed to load assignment details.");
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const submitCreateAssignment = useCallback(async () => {
+    if (!backendReady) return;
+    if (!createArticleId || !createReporterId) {
+      setFormError({
+        error: {
+          category: "validation",
+          title: "Please check your input",
+          message: "Please select an article and a reporter.",
+          retryable: false,
+          recoveryAction: "dismiss",
+          status: 400,
+          fields: [{ field: "assignment", message: "Please select an article and a reporter." }],
+        },
+      });
+      return;
+    }
+    setCreateBusy(true);
+    setFormError(null);
+    try {
+      const res = await fetch("/api/admin/editorial/assignments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          articleId: createArticleId,
+          reporterId: createReporterId,
+          priority: createPriority,
+          deadline: createDeadline || undefined,
+          notes: createNotes,
+        }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setAssignments((prev) => [json.assignment, ...prev]);
+        setOpenCreate(false);
+        setCreateTitle("");
+        setCreateArticleId("");
+        setCreateReporterId("");
+        setCreatePriority("normal");
+        setCreateDeadline("");
+        setCreateNotes("");
+        void loadAssignments();
+      } else {
+        const body = await res.json().catch(() => ({}));
+        setFormError({ error: classifyError({ status: res.status, body, isIdempotent: false }), onRetry: submitCreateAssignment });
+      }
+    } catch (err) {
+      setFormError({ error: classifyFetchError(err, { isIdempotent: false }), onRetry: submitCreateAssignment });
+    } finally {
+      setCreateBusy(false);
+    }
+  }, [token, backendReady, createArticleId, createReporterId, createPriority, createDeadline, createNotes, loadAssignments]);
+
+  const createAssignment = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitCreateAssignment();
+  };
+
+  const updateAssignmentStatus = async (id: string, status: string) => {
+    if (!backendReady) return;
+    pendingStatusRef.current = { id, status };
+    setUpdateBusy((p) => ({ ...p, [id]: true }));
+    setFormError(null);
+    try {
+      const res = await fetch(`/api/admin/editorial/assignments/${id}/status`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ status }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setAssignments((prev) => prev.map((a) => (a.id === id ? json.assignment : a)));
+        pendingStatusRef.current = null;
+      } else {
+        const body = await res.json().catch(() => ({}));
+        setFormError(classifyError({ status: res.status, body, isIdempotent: false }));
+      }
+    } catch (err) {
+      setFormError(classifyFetchError(err, { isIdempotent: false }));
+    } finally {
+      setUpdateBusy((p) => { const { [id]: _, ...rest } = p; return rest; });
+    }
+  };
+
+  const retryUpdateAssignmentStatus = useCallback(() => {
+    if (pendingStatusRef.current) {
+      void updateAssignmentStatus(pendingStatusRef.current.id, pendingStatusRef.current.status);
+    }
+  }, [updateAssignmentStatus]);
+
+  const reassignAssignment = async (id: string, reporterId: string) => {
+    if (!backendReady) return;
+    if (!reporterId) return;
+    pendingReassignRef.current = { id, reporterId };
+    setReassignBusy(true);
+    setFormError(null);
+    try {
+      const res = await fetch(`/api/admin/editorial/assignments/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ reporterId }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setAssignments((prev) => prev.map((a) => (a.id === id ? json.assignment : a)));
+        setOpenReassign(false);
+        setReassignReporterId("");
+        pendingReassignRef.current = null;
+        void loadAssignments();
+      } else {
+        const body = await res.json().catch(() => ({}));
+        setFormError({ error: classifyError({ status: res.status, body, isIdempotent: false }), onRetry: retryReassignAssignment });
+      }
+    } catch (err) {
+      setFormError({ error: classifyFetchError(err, { isIdempotent: false }), onRetry: retryReassignAssignment });
+    } finally {
+      setReassignBusy(false);
+    }
+  };
+
+  const retryReassignAssignment = useCallback(() => {
+    if (pendingReassignRef.current) {
+      void reassignAssignment(pendingReassignRef.current.id, pendingReassignRef.current.reporterId);
+    }
+  }, [reassignAssignment]);
+
+  const addFeedback = async (assignmentId: string) => {
+    if (!backendReady) return;
+    pendingFeedbackRef.current = assignmentId;
+    try {
+      const res = await fetch(`/api/admin/editorial/assignments/${assignmentId}/feedback`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ kind: "correction", body: feedbackBody }),
+      });
+      if (res.ok) {
+        setOpenFeedback(null);
+        setFeedbackBody("");
+        pendingFeedbackRef.current = null;
+      } else {
+        const body = await res.json().catch(() => ({}));
+        setFormError({ error: classifyError({ status: res.status, body, isIdempotent: false }), onRetry: retryAddFeedback });
+      }
+    } catch (err) {
+      setFormError({ error: classifyFetchError(err, { isIdempotent: false }), onRetry: retryAddFeedback });
+    }
+  };
+
+  const retryAddFeedback = useCallback(() => {
+    if (pendingFeedbackRef.current) {
+      void addFeedback(pendingFeedbackRef.current);
+    }
+  }, [addFeedback]);
+
+  const card = (label: string, value: string | number, hint?: string, accent?: string) => (
+    <div className="cms2-card p-4 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+      <p className="text-xs font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mb-1">{label}</p>
+      <div className="flex items-baseline gap-1">
+        <span className={`text-2xl font-bold ${accent || "text-[var(--cms2-heading)]"}`}>{value}</span>
+        {hint && <span className="text-[10px] text-[var(--cms2-text-muted)]">{hint}</span>}
+      </div>
+    </div>
+  );
+
+  const statusBadge = (status: string) => {
+    const variant = status === "open" ? "border-[var(--cms2-muted)] bg-[var(--cms2-muted-soft)] text-[var(--cms2-muted-dark)]" :
+      status === "in_progress" ? "border-[var(--cms2-primary)] bg-[var(--cms2-primary-soft)] text-[var(--cms2-primary-dark)]" :
+      status === "submitted" ? "border-[var(--cms2-warning)] bg-[var(--cms2-warning-soft)] text-[var(--cms2-warning-dark)]" :
+      status === "corrections_required" ? "border-[var(--cms2-danger)] bg-[var(--cms2-danger-soft)] text-[var(--cms2-danger-dark)]" :
+      status === "completed" ? "border-[var(--cms2-success)] bg-[var(--cms2-success-soft)] text-[var(--cms2-success-dark)]" :
+      status === "cancelled" ? "border-[var(--cms2-text-muted)] bg-[var(--cms2-text-muted-soft)] text-[var(--cms2-text-muted)]" :
+      "border-[var(--cms2-muted)] bg-[var(--cms2-muted-soft)] text-[var(--cms2-muted-dark)]";
+    return (
+      <span className={`text-[9px] px-1.5 py-0.5 rounded border ${variant}`}>{status.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}</span>
+    );
+  };
+
+  const queueStatusClass = (status: string) => {
+    if (status === "pending") return "text-[9px] px-1.5 py-0.5 rounded border border-[var(--cms2-warning)] bg-[var(--cms2-warning-soft)] text-[var(--cms2-warning-dark)]";
+    if (status === "returned" || status === "rejected") return "text-[9px] px-1.5 py-0.5 rounded border border-[var(--cms2-danger)] bg-[var(--cms2-danger-soft)] text-[var(--cms2-danger-dark)]";
+    return "text-[9px] px-1.5 py-0.5 rounded border border-[var(--cms2-success)] bg-[var(--cms2-success-soft)] text-[var(--cms2-success-dark)]";
+  };
+
+  const queueItem = (a: any) => (
+    <div className="cms2-card p-3 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)] flex flex-col md:flex-row md:items-center gap-3">
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-2 mb-1">
+          <span className="text-xs font-semibold text-[var(--cms2-heading)]">{a.title || "Untitled"}</span>
+          <span className={queueStatusClass(a.status)}>{a.status}</span>
+        </div>
+        <div className="text-xs text-[var(--cms2-text-muted)] truncate">{a.author_name || "Unknown author"} · {a.category?.name || "Uncategorized"} · {new Date(a.published_at || a.created_at || new Date().toISOString()).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" })}</div>
+      </div>
+      <div className="flex items-end gap-2">
+        <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" onClick={() => openStory?.(a.slug || a.id)}>Review</button>
+        <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" onClick={() => onOpenSection?.("posts")}>Edit</button>
+      </div>
+    </div>
+  );
+
+  const assignmentRow = (a: any) => {
+    const overdue = Boolean(a.deadline && new Date(a.deadline) < now && !["completed", "cancelled"].includes(a.status));
+    const reporterName = a.reporterName || reportersById.get(a.reporterId) || "Unknown";
+    const canTransition = isReporter ? a.reporterId === userId : true;
+    return (
+      <div key={a.id} className="cms2-card p-3 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)] flex flex-col md:flex-row md:items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2 mb-1">
+            <span className="text-xs font-semibold text-[var(--cms2-heading)] line-clamp-1">{a.title || "Untitled assignment"}</span>
+            {overdue && <span className="text-[9px] px-1.5 py-0.5 rounded border border-[var(--cms2-danger)] bg-[var(--cms2-danger-soft)] text-[var(--cms2-danger-dark)]">Overdue</span>}
+          </div>
+          <div className="text-xs text-[var(--cms2-text-muted)] truncate">{reporterName} · {a.priority} · {a.deadline ? new Date(a.deadline).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "No deadline"}</div>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[10px]">{statusBadge(a.status)}</span>
+          {canTransition && !updateBusy[a.id] && (
+            <>
+              {a.status === "open" && (
+                <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" onClick={() => updateAssignmentStatus(a.id, "in_progress")}>Start</button>
+              )}
+              {a.status === "in_progress" && (
+                <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" onClick={() => updateAssignmentStatus(a.id, "submitted")}>Submit</button>
+              )}
+              {a.status === "submitted" && isEditor && (
+                <>
+                  <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" onClick={() => updateAssignmentStatus(a.id, "corrections_required")}>Corrections</button>
+                  <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-primary p-1.5" onClick={() => updateAssignmentStatus(a.id, "completed")}>Complete</button>
+                </>
+              )}
+              {a.status === "corrections_required" && isReporter && (
+                <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" onClick={() => updateAssignmentStatus(a.id, "submitted")}>Resubmit</button>
+              )}
+              {a.status === "completed" && isEditor && (
+                <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" onClick={() => updateAssignmentStatus(a.id, "cancelled")}>Cancel</button>
+              )}
+            </>
+          )}
+          {isEditor && (
+            <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" onClick={() => { setReassignReporterId(a.id); setOpenReassign(true); }}>Reassign</button>
+          )}
+          {isEditor && (
+            <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" onClick={() => setOpenFeedback(a.id)}>Feedback</button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  /* Actionable findings for Quick Insights (derived from existing D1 data) */
+  const overdueScheduled = articles.filter((a) => a.status === "scheduled" && a.published_at && new Date(a.published_at) < now).length;
+  const unattributedArticles = articles.filter((a) => !a.author_id && (!a.author_name || a.author_name === "" || a.author_name === "NationPath Editorial")).length;
+
+  const totalViews = articles.reduce((s, a) => s + (a.views || 0), 0);
+  const breakingCount = articles.filter((a) => a.breaking && (a.status === "published" || a.status === "approved")).length;
+
+  /* ----- Phase 2: Additional KPI metrics from existing D1 data ----- */
+  const weekAgoKey = istKey(new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000));
+  const monthAgoKey = istKey(new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000));
+
+  const publishedThisWeek = articles.filter((a) => {
+    const p = a.published_at || a.created_at || "";
+    return (a.status === "published" || a.status === "approved") && p >= weekAgoKey;
+  }).length;
+  const publishedThisMonth = articles.filter((a) => {
+    const p = a.published_at || a.created_at || "";
+    return (a.status === "published" || a.status === "approved") && p >= monthAgoKey;
+  }).length;
+  const scheduledArticles = articles.filter((a) => {
+    const p = a.published_at || "";
+    return p && p > todayKey;
+  }).length;
+  const activeContributors = new Set(
+    articles
+      .filter((a) => a.status === "published" || a.status === "approved")
+      .map((a) => a.authorId || a.author_name)
+      .filter(Boolean),
+  ).size;
+  const viewsInSelectedPeriod = articles.reduce((s, a) => {
+    const p = a.published_at || a.created_at || "";
+    return p >= monthAgoKey ? s + (a.views || 0) : s;
+  }, 0);
+
+  /* ----- Phase 2: Chart data from existing D1 data ----- */
+  const dailyPublished7d: Array<{ date: string; views: number | null }> = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(now);
+    d.setDate(d.getDate() - i);
+    const key = istKey(d);
+    const count = articles.filter((a) => {
+      const p = a.published_at || a.created_at || "";
+      return (a.status === "published" || a.status === "approved") && p === key;
+    }).length;
+    dailyPublished7d.push({ date: key, views: count > 0 ? count : null });
+  }
+
+  const dailyViews7d: Array<{ date: string; views: number | null }> = [];
+  for (let i = 6; i >= 0; i--) {
+    const d = new Date(now);
+    d.setDate(d.getDate() - i);
+    const key = istKey(d);
+    const views = articles.reduce((s, a) => {
+      const p = a.published_at || a.created_at || "";
+      return p === key ? s + (a.views || 0) : s;
+    }, 0);
+    dailyViews7d.push({ date: key, views: views > 0 ? views : null });
+  }
+
+  const categoryCounts: Record<string, number> = {};
+  for (const a of articles) {
+    const cat = a.category?.name || "Uncategorized";
+    categoryCounts[cat] = (categoryCounts[cat] || 0) + 1;
+  }
+  const categoryDistribution = Object.entries(categoryCounts)
+    .map(([label, views]) => ({ label, views }))
+    .sort((a, b) => b.views - a.views)
+    .slice(0, 8);
+
+  const dailyTargetPct = Math.min(100, Math.round((publishedToday / dailyTarget) * 100));
+  const weeklyTargetPct = Math.min(100, Math.round((publishedThisWeek / weeklyTarget) * 100));
+  const monthlyTargetPct = Math.min(100, Math.round((publishedThisMonth / monthlyTarget) * 100));
+
+  const filteredArticles = () => {
+    const filtered = articles.filter((a) => {
+      if (queueFilter === "all") return true;
+      return a.status === queueFilter;
+    });
+    return filtered.slice(0, 20);
+  };
+
+  const filteredReporterAssignments = () => {
+    const filtered = assignments.filter((a) => {
+      if (reporterTab === "assignments") return ["open", "in_progress"].includes(a.status);
+      if (reporterTab === "submissions") return a.status === "submitted";
+      if (reporterTab === "corrections") return a.status === "corrections_required";
+      if (reporterTab === "completed") return a.status === "completed";
+      return true;
+    });
+    return filtered.slice(0, 20);
+  };
+
+  const editorialQueuePanel = (
+          <section className="cms2-card p-5 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+            {/* Queue header */}
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-5">
+              <div>
+                <h3 className="cms2-h3 flex items-center gap-2">
+                  Editorial Queue
+                </h3>
+                <p className="cms2-caption text-[var(--cms2-text-muted)] mt-0.5">
+                  Server-side pagination · {queueCount} total article{queueCount === 1 ? "" : "s"} matching filters · Asia/Kolkata (IST)
+                </p>
+              </div>
+              {queueError && (
+                <div className="cms2-card p-3 rounded-lg border border-[var(--cms2-danger)] bg-[var(--cms2-danger-soft)] text-[var(--cms2-danger-dark)] text-xs">
+                  {queueError}
+                  <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline ml-2 mt-1" onClick={() => { setQueueError(null); void loadQueue(); }}>
+                    Retry
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* KPI summary — full filtered totals from the server (not the current page) */}
+            <div className="grid sm:grid-cols-3 lg:grid-cols-4 gap-2 mb-4">
+              <div className="cms2-card p-3 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+                <p className="cms2-caption text-[var(--cms2-text-muted)] mb-1">All Articles</p>
+                <p className="cms2-font-mono text-sm font-bold text-[var(--cms2-heading)]">{queueCount}</p>
+              </div>
+              <div className="cms2-card p-3 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+                <p className="cms2-caption text-[var(--cms2-text-muted)] mb-1">Pending Review</p>
+                <p className="cms2-font-mono text-sm font-bold text-[var(--cms2-warning-dark)]">{queueStatusCounts["pending"] ?? 0}</p>
+              </div>
+              <div className="cms2-card p-3 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+                <p className="cms2-caption text-[var(--cms2-text-muted)] mb-1">Drafts</p>
+                <p className="cms2-font-mono text-sm font-bold text-[var(--cms2-text-muted)]">{queueStatusCounts["draft"] ?? 0}</p>
+              </div>
+              <div className="cms2-card p-3 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+                <p className="cms2-caption text-[var(--cms2-text-muted)] mb-1">Approved</p>
+                <p className="cms2-font-mono text-sm font-bold text-[var(--cms2-primary)]">{queueStatusCounts["approved"] ?? 0}</p>
+              </div>
+              <div className="cms2-card p-3 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+                <p className="cms2-caption text-[var(--cms2-text-muted)] mb-1">Published</p>
+                <p className="cms2-font-mono text-sm font-bold text-[var(--cms2-success-dark)]">{queueStatusCounts["published"] ?? 0}</p>
+              </div>
+              <div className="cms2-card p-3 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+                <p className="cms2-caption text-[var(--cms2-text-muted)] mb-1">Scheduled</p>
+                <p className="cms2-font-mono text-sm font-bold text-[var(--cms2-primary)]">{queueStatusCounts["scheduled"] ?? 0}</p>
+              </div>
+              <div className="cms2-card p-3 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+                <p className="cms2-caption text-[var(--cms2-text-muted)] mb-1">Returned</p>
+                <p className="cms2-font-mono text-sm font-bold text-[var(--cms2-danger-dark)]">{queueStatusCounts["returned"] ?? 0}</p>
+              </div>
+            </div>
+
+            {/* Toolbar */}
+            <div className="cms2-card p-3 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)] mb-4">
+              <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
+                <div>
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mb-1">Search title or ID</label>
+                  <input
+                    type="text"
+                    value={queueSearch}
+                    onChange={(e) => { setQueueSearch(e.target.value); setQueuePage(1); }}
+                    placeholder="Search…"
+                    className="w-full px-2 py-1.5 rounded border border-[var(--cms2-border)] bg-[var(--cms2-bg)] text-sm focus:outline-none focus:border-[var(--cms2-primary)]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mb-1">Status</label>
+                  <select
+                    value={queueStatus}
+                    onChange={(e) => { setQueueStatus(e.target.value); setQueuePage(1); }}
+                    className="w-full px-2 py-1.5 rounded border border-[var(--cms2-border)] bg-[var(--cms2-bg)] text-sm focus:outline-none focus:border-[var(--cms2-primary)]"
+                  >
+                    <option value="">All</option>
+                    <option value="draft">Draft</option>
+                    <option value="pending">Pending Review</option>
+                    <option value="approved">Approved</option>
+                    <option value="published">Published</option>
+                    <option value="scheduled">Scheduled</option>
+                    <option value="returned">Returned</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mb-1">Category</label>
+                  <select
+                    value={queueCategory}
+                    onChange={(e) => { setQueueCategory(e.target.value); setQueuePage(1); }}
+                    className="w-full px-2 py-1.5 rounded border border-[var(--cms2-border)] bg-[var(--cms2-bg)] text-sm focus:outline-none focus:border-[var(--cms2-primary)]"
+                  >
+                    <option value="">All Categories</option>
+                    {categoriesList.map((c) => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mb-1">Actual Author</label>
+                  <select
+                    value={queueAuthor}
+                    onChange={(e) => { setQueueAuthor(e.target.value); setQueuePage(1); }}
+                    className="w-full px-2 py-1.5 rounded border border-[var(--cms2-border)] bg-[var(--cms2-bg)] text-sm focus:outline-none focus:border-[var(--cms2-primary)]"
+                  >
+                    <option value="">All Authors</option>
+                    {authorsList.map((a) => (
+                      <option key={a.id} value={a.id}>{a.name}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
+                <div>
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mb-1">Assigned Reporter</label>
+                  <select
+                    value={queueReporterId}
+                    onChange={(e) => { setQueueReporterId(e.target.value); setQueuePage(1); }}
+                    className="w-full px-2 py-1.5 rounded border border-[var(--cms2-border)] bg-[var(--cms2-bg)] text-sm focus:outline-none focus:border-[var(--cms2-primary)]"
+                  >
+                    <option value="">All Reporters</option>
+                    {reporters.map((r) => (
+                      <option key={r.id} value={r.id}>{r.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-end">
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mb-1">From</label>
+                  <input
+                    type="date"
+                    value={queueDateFrom}
+                    onChange={(e) => { setQueueDateFrom(e.target.value); setQueuePage(1); }}
+                    className="w-full px-2 py-1.5 rounded border border-[var(--cms2-border)] bg-[var(--cms2-bg)] text-sm focus:outline-none focus:border-[var(--cms2-primary)]"
+                  />
+                </div>
+                <div className="flex items-end">
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mb-1">To</label>
+                  <input
+                    type="date"
+                    value={queueDateTo}
+                    onChange={(e) => { setQueueDateTo(e.target.value); setQueuePage(1); }}
+                    className="w-full px-2 py-1.5 rounded border border-[var(--cms2-border)] bg-[var(--cms2-bg)] text-sm focus:outline-none focus:border-[var(--cms2-primary)]"
+                  />
+                </div>
+                <div className="flex items-end">
+                  <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mb-1">Sort</label>
+                  <select
+                    value={queueSort}
+                    onChange={(e) => { setQueueSort(e.target.value as any); setQueuePage(1); }}
+                    className="w-full px-2 py-1.5 rounded border border-[var(--cms2-border)] bg-[var(--cms2-bg)] text-sm focus:outline-none focus:border-[var(--cms2-primary)]"
+                  >
+                    <option value="newest">Newest First</option>
+                    <option value="oldest">Oldest First</option>
+                    <option value="most-viewed">Most Viewed</option>
+                    <option value="least-viewed">Least Viewed</option>
+                  </select>
+                </div>
+              </div>
+              <div className="flex items-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => { setQueueSearch(""); setQueueStatus(""); setQueueCategory(""); setQueueAuthor(""); setQueueReporterId(""); setQueueDateFrom(""); setQueueDateTo(""); setQueueSort("newest"); setQueuePage(1); }}
+                  disabled={!queueSearch && !queueStatus && !queueCategory && !queueAuthor && !queueReporterId && !queueDateFrom && !queueDateTo && queueSort === "newest"}
+                  className="cms2-btn cms2-btn-outline px-3 py-1.5 text-xs"
+                >
+                  Clear All
+                </button>
+                <span className="cms2-caption text-[var(--cms2-text-muted)]">Page size:</span>
+                <select
+                  value={queuePageSize}
+                  onChange={(e) => { setQueuePageSize(Number(e.target.value)); setQueuePage(1); }}
+                  className="px-2 py-1.5 rounded border border-[var(--cms2-border)] bg-[var(--cms2-bg)] text-sm focus:outline-none focus:border-[var(--cms2-primary)]"
+                >
+                  <option value="10">10</option>
+                  <option value="20">20</option>
+                  <option value="50">50</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Results */}
+            {queueLoading ? (
+              <div className="h-64 flex flex-col items-center justify-center">
+                <Loader2 size={20} className="animate-spin shrink-0 text-[var(--cms2-primary)]" />
+                <p className="cms2-caption mt-2 text-[var(--cms2-text-muted)]">Loading queue…</p>
+              </div>
+            ) : queueArticles.length === 0 ? (
+              <div className="h-64 flex flex-col items-center justify-center text-[var(--cms2-text-muted)]">
+                <p className="cms2-caption">No articles match your filters.</p>
+                {queueSearch || queueStatus || queueCategory || queueAuthor || queueReporterId || queueDateFrom || queueDateTo ? (
+                  <button type="button" className="cms2-btn cms2-btn-outline px-3 py-1.5 text-xs mt-2" onClick={() => { setQueueSearch(""); setQueueStatus(""); setQueueCategory(""); setQueueAuthor(""); setQueueReporterId(""); setQueueDateFrom(""); setQueueDateTo(""); setQueueSort("newest"); setQueuePage(1); }}>
+                    Clear Filters
+                  </button>
+                ) : null}
+              </div>
+            ) : (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-[var(--cms2-border)]">
+                        <th className="text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] pb-2 pl-2">Headline</th>
+                        <th className="text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] pb-2">ID</th>
+                        <th className="text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] pb-2">Status</th>
+                        <th className="text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] pb-2">Category</th>
+                        <th className="text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] pb-2">Author</th>
+                        <th className="text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] pb-2">Assigned Reporter</th>
+                        <th className="text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] pb-2">Published</th>
+                        <th className="text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] pb-2">Views</th>
+                        <th className="text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] pb-2 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--cms2-border)]">
+                      {queueArticles.map((a) => {
+                        const statusBadgeClass = (s: string) => {
+                          if (s === "pending") return "text-[9px] px-1.5 py-0.5 rounded border border-[var(--cms2-warning)] bg-[var(--cms2-warning-soft)] text-[var(--cms2-warning-dark)]";
+                          if (s === "returned" || s === "rejected") return "text-[9px] px-1.5 py-0.5 rounded border border-[var(--cms2-danger)] bg-[var(--cms2-danger-soft)] text-[var(--cms2-danger-dark)]";
+                          return "text-[9px] px-1.5 py-0.5 rounded border border-[var(--cms2-success)] bg-[var(--cms2-success-soft)] text-[var(--cms2-success-dark)]";
+                        };
+                        const pubDate = a.publishedAt ? new Date(a.publishedAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—";
+                        const thumb = a.category?.slug ? `https://via.placeholder.com/32x32?text=${encodeURIComponent(a.category.name.slice(0, 1))}` : undefined;
+                        return (
+                          <tr key={a.id} className="hover:bg-[var(--cms2-hover)] transition-colors">
+                            <td className="py-3 pl-2">
+                              <div className="flex items-center gap-2">
+                                {thumb && <img src={thumb} width="24" height="24" className="rounded" alt="" />}
+                                <div className="min-w-0">
+                                  <div className="text-sm font-semibold text-[var(--cms2-heading)] truncate" title={a.title}>{a.title}</div>
+                                  <div className="text-[10px] text-[var(--cms2-text-muted)] truncate" title={a.id}>{a.id}</div>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-3"><span className="cms2-font-mono text-[10px] text-[var(--cms2-text-muted)]">{a.id.slice(-6)}</span></td>
+                            <td className="py-3"><span className={statusBadgeClass(a.status)}>{a.status.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())}</span></td>
+                            <td className="py-3"><span className="text-sm text-[var(--cms2-heading)] truncate" title={a.category?.name || "Uncategorized"}>{a.category?.name || "Uncategorized"}</span></td>
+                            <td className="py-3"><span className="text-sm text-[var(--cms2-heading)]" title={a.author}>{a.author}</span></td>
+                            <td className="py-3"><span className="text-sm text-[var(--cms2-text-muted)]" title={a.assignedReporter?.name || "Unassigned"}>{a.assignedReporter?.name || "Unassigned"}</span></td>
+                            <td className="py-3"><span className="cms2-font-mono text-[10px] text-[var(--cms2-text-muted)]">{pubDate}</span></td>
+                            <td className="py-3"><span className="cms2-font-mono text-sm text-[var(--cms2-heading)]">{a.views.toLocaleString("en-IN")}</span></td>
+                            <td className="py-3 text-right">
+                              <div className="flex items-center justify-end gap-1">
+                                <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" title="View / Preview" onClick={() => openStory?.(a.slug || a.id)}>View</button>
+                                <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" title="Edit" onClick={() => onOpenSection?.("posts")}>Edit</button>
+                                <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" title="Review" onClick={() => openStory?.(a.slug || a.id)}>Review</button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Pagination */}
+                <div className="flex items-center justify-between gap-3 mt-4">
+                  <div className="cms2-caption text-[var(--cms2-text-muted)]">
+                    Page {queuePage} of {Math.max(1, queueTotalPages)} &nbsp;·&nbsp; {((queuePage - 1) * queuePageSize + 1)}–{Math.min(queuePage * queuePageSize, queueCount)} of {queueCount}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={queuePage <= 1}
+                      onClick={() => setQueuePage(queuePage - 1)}
+                      className="cms2-btn cms2-btn-xs cms2-btn-outline px-2.5 py-1.5 text-xs"
+                    >
+                      Prev
+                    </button>
+                    <button
+                      type="button"
+                      disabled={queuePage >= Math.max(1, queueTotalPages)}
+                      onClick={() => setQueuePage(queuePage + 1)}
+                      className="cms2-btn cms2-btn-xs cms2-btn-outline px-2.5 py-1.5 text-xs"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+</section>
+  );
+
+  return (
+    <div className="cms2 space-y-6">
+      {/* Row 2 — Quick Actions */}
+      <div className="grid lg:grid-cols-2 gap-6">
+        {/* Quick Actions */}
+        <section className="cms2-card p-5 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+          <h3 className="cms2-h3 mb-4">Quick Actions</h3>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <button type="button" className="cms2-btn cms2-btn-primary w-full flex items-center justify-center gap-2" onClick={() => onOpenSection?.("posts")}>
+              <Newspaper size={16} /> Create Article
+            </button>
+            <button type="button" className="cms2-btn cms2-btn-outline w-full flex items-center justify-center gap-2" onClick={() => onOpenSection?.("breaking")}>
+              <Flame size={16} /> Add Breaking News
+            </button>
+            <button type="button" className="cms2-btn cms2-btn-outline w-full flex items-center justify-center gap-2" onClick={() => onOpenSection?.("scheduling")}>
+              <CalendarClock size={16} /> Schedule Publication
+            </button>
+            <button type="button" className="cms2-btn cms2-btn-outline w-full flex items-center justify-center gap-2" onClick={() => setOpenCreate(true)} disabled={!isEditorPlus || backendReady !== true || schemaMissing} title={schemaMissing ? "Assignment backend migration 019 not applied." : undefined}>
+              <ClipboardPlus size={16} /> Create Assignment
+            </button>
+          </div>
+        </section>
+      </div>
+
+      {/* Inline action error (assignment create / status / reassign / feedback, team role/status) */}
+      {formError && (
+        <NpErrorState
+          type={formError.error.category as any}
+          onRetry={formError.error.recoveryAction === "retry" && formError.error.retryable ? formError.onRetry : undefined}
+          onSignin={formError.error.recoveryAction === "signin" ? () => { /* handled by auth flow */ } : undefined}
+          onHome={() => setFormError(null)}
+          variant="inline"
+          retryLabel="Retry"
+          titleOverride={formError.error.title}
+          messageOverride={formError.error.message}
+        />
+      )}
+
+      {/* Assignment backend status banner */}
+      {schemaMissing && (
+        <div className="cms2-card p-4 rounded-xl border border-[var(--cms2-warning)] bg-[var(--cms2-warning-soft)]">
+          <p className="cms2-text-warning text-sm">Assignment backend not yet applied to this environment. Migration 019 (editorial_assignments, editorial_feedback) must be deployed to D1 before Create Assignment, reassign, and feedback actions become active. KPI cards for Active/Overdue Assignments will show “—” until then.</p>
+        </div>
+      )}
+
+      {/* Editorial KPI Overview (position 3) — grouped, consistent card sizes */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="cms2-h3">Editorial KPI Overview</h3>
+          <span className="cms2-caption text-[var(--cms2-text-muted)]">Asia/Kolkata (IST)</span>
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          {card("Pending Review", pending, isEditor ? undefined : "Your submissions awaiting review")}
+          {card("Draft Articles", drafts, "Not yet submitted")}
+          {card("Active Assignments", backendReady ? activeCount : "—", schemaMissing ? "Migration 019 required" : undefined)}
+          {card("Overdue Assignments", backendReady ? overdueCount : "—", schemaMissing ? "Migration 019 required" : undefined, "text-[var(--cms2-danger)]")}
+          {card("Published Today", publishedToday, "Asia/Kolkata (IST)", "text-[var(--cms2-success)]")}
+          {card("Published This Week", publishedThisWeek, `Last 7 days (${weekAgoKey} → ${todayKey})`, "text-[var(--cms2-primary)]")}
+          {card("Scheduled Articles", scheduledArticles, "Future publish date (IST)", "text-[var(--cms2-text-muted)]")}
+          {card("Active Contributors", activeContributors, "Unique authors with published articles", "text-[var(--cms2-success)]")}
+          {card("Lifetime News Views", (overview?.separateAnalytics?.news?.totalViews ?? totalViews).toLocaleString("en-IN"), "All non-deleted articles (lifetime)", "text-[var(--cms2-heading)]")}
+          {card("Views (30 days)", viewsInSelectedPeriod.toLocaleString("en-IN"), `Last 30 days (${monthAgoKey} → ${todayKey})`, "text-[var(--cms2-heading)]")}
+        </div>
+      </section>
+
+      {/* Row 4 — Contributors Intelligence + Editorial Team side-by-side (50/50) */}
+      <div className="grid lg:grid-cols-2 gap-6">
+        {/* Phase 5 — Contributors Intelligence */}
+        {isEditor && (
+        <section className="cms2-card p-5 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="cms2-h3">Contributors Intelligence</h3>
+            <div className="cms2-caption text-[var(--cms2-text-muted)]">D1-backed · {contribCount} contributors</div>
+          </div>
+          {contribLoading && (
+            <div className="space-y-2">
+              {[0, 1, 2].map((i) => <div key={i} className="cms2-card p-3 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)] animate-pulse h-14" />)}
+            </div>
+          )}
+          {contribError && !contribLoading && (
+            <div className="cms2-card p-4 border-[var(--cms2-warning)] bg-[var(--cms2-warning-soft)]">
+              <p className="cms2-text-warning text-sm">{contribError}</p>
+              <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline mt-2" onClick={() => void loadContributors()}>Retry</button>
+            </div>
+          )}
+          {!contribLoading && !contribError && contribOverview && (
+            <>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
+              {card("Total Contributors", contribOverview.totalContributors)}
+              {card("Active (30d)", contribOverview.activeContributors)}
+              {card("Articles Published", contribOverview.articlesPublished)}
+              {card("Lifetime Views", (contribOverview.totalLifetimeViews || 0).toLocaleString())}
+              {card("Views Received 7d", contribOverview.viewsReceivedLast7Days === null ? "UNKNOWN" : (contribOverview.viewsReceivedLast7Days || 0).toLocaleString())}
+              {card("Views Received 30d", contribOverview.viewsReceivedLast30Days === null ? "UNKNOWN" : (contribOverview.viewsReceivedLast30Days || 0).toLocaleString())}
+              {card("Active Assignments", contribOverview.activeAssignments)}
+              {card("Completed Assignments", contribOverview.completedAssignments)}
+            </div>
+            <p className="cms2-caption text-[var(--cms2-text-muted)] mb-3">
+              Lifetime Views includes unattributed articles (no genuine author); the Top Contributors leaderboard lists attributed contributors only.
+            </p>
+            </>
+          )}
+        </section>
+      )}
+
+      {/* Editorial Team */}
+      {isEditorPlus && (
+        <section className="cms2-card p-5 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+          <div className="flex items-center justify-between mb-4">
+            <div>
+              <h3 className="cms2-h3">Editorial Team</h3>
+              <div className="cms2-caption text-[var(--cms2-text-muted)]">Team directory · {teamCount} members</div>
+            </div>
+            {isAdminPlus && (
+              <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline" onClick={() => { setTeamRoleFilter(""); setTeamStatusFilter(""); setTeamSearch(""); setTeamPage(1); }}>Reset</button>
+            )}
+          </div>
+          {teamLoading && (
+            <div className="space-y-2">
+              {[0, 1, 2].map((i) => <div key={i} className="cms2-card p-3 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)] animate-pulse h-14" />)}
+            </div>
+          )}
+          {teamError && !teamLoading && (
+            <div className="cms2-card p-4 border-[var(--cms2-warning)] bg-[var(--cms2-warning-soft)]">
+              <p className="cms2-text-warning text-sm">{teamError}</p>
+              <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline mt-2" onClick={() => void loadTeam()}>Retry</button>
+            </div>
+          )}
+          {!teamLoading && !teamError && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3">
+              <select className="cms2-input text-xs" value={teamRoleFilter} onChange={(e) => { setTeamRoleFilter(e.target.value); setTeamPage(1); }} aria-label="Role filter">
+                <option value="">All Roles</option>
+                {["superadmin", "admin", "editor", "reporter", "user", "advertiser"].map((r) => <option key={r} value={r}>{r}</option>)}
+              </select>
+              <select className="cms2-input text-xs" value={teamStatusFilter} onChange={(e) => { setTeamStatusFilter(e.target.value); setTeamPage(1); }} aria-label="Status filter">
+                <option value="">All Status</option>
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+              </select>
+              <input className="cms2-input text-xs col-span-2 sm:col-span-2" type="search" placeholder="Search name/email" value={teamSearch} onChange={(e) => { setTeamSearch(e.target.value); setTeamPage(1); }} aria-label="Search team" />
+            </div>
+          )}
+          {!teamLoading && !teamError && team.length === 0 && (
+              <p className="cms2-caption text-center text-[var(--cms2-text-muted)]">No team members match the current filters.</p>
+            )}
+            {!teamLoading && !teamError && team.length > 0 && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead><tr className="text-left text-[var(--cms2-text-muted)]"><th className="py-1">Member</th><th className="py-1">Email</th><th className="py-1">Role</th><th className="py-1">Status</th><th className="py-1">Articles</th><th className="py-1">Active Assignments</th><th className="py-1">Completed</th><th className="py-1">Actions</th></tr></thead>
+                  <tbody>
+                    {team.map((m: any) => (
+                      <tr key={m.id} className="border-t border-[var(--cms2-border)] hover:bg-[var(--cms2-muted-soft)]">
+                        <td className="py-1">
+                          {m.slug ? (
+                            <a href={`/authors/${encodeURIComponent(m.slug)}`} target="_blank" rel="noreferrer" className="text-[var(--cms2-heading)] font-medium hover:underline">{m.name}</a>
+                          ) : (
+                            <button type="button" className="text-[var(--cms2-heading)] font-medium" onClick={() => { setTeamMemberOpen(true); void loadTeamMember(m.id); }}>{m.name}</button>
+                          )}
+                        </td>
+                        <td className="py-1 text-[var(--cms2-text-muted)]">{m.email}</td>
+                        <td className="py-1">
+                          <span className={`text-[9px] px-1.5 py-0.5 rounded border ${m.role === "superadmin" ? "border-[var(--cms2-danger)] bg-[var(--cms2-danger-soft)] text-[var(--cms2-danger-dark)]" : m.role === "admin" ? "border-[var(--cms2-primary)] bg-[var(--cms2-primary-soft)] text-[var(--cms2-primary-dark)]" : m.role === "editor" ? "border-[var(--cms2-success)] bg-[var(--cms2-success-soft)] text-[var(--cms2-success-dark)]" : "border-[var(--cms2-muted)] bg-[var(--cms2-muted-soft)] text-[var(--cms2-muted-dark)]"}`}>{m.role}</span>
+                        </td>
+                        <td className="py-1">
+                          <span className={`text-[9px] px-1.5 py-0.5 rounded border ${m.isActive ? "border-[var(--cms2-success)] bg-[var(--cms2-success-soft)] text-[var(--cms2-success-dark)]" : "border-[var(--cms2-text-muted)] bg-[var(--cms2-text-muted-soft)] text-[var(--cms2-text-muted)]"}`}>{m.isActive ? "Active" : "Inactive"}</span>
+                        </td>
+                        <td className="py-1">{m.articlesAuthored}</td>
+                        <td className="py-1">{m.activeAssignments}</td>
+                        <td className="py-1">{m.completedAssignments}</td>
+                        <td className="py-1">
+                          <div className="flex gap-1">
+                            {isAdminPlus && (
+                              <>
+                                <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" onClick={() => setRoleModal({ id: m.id, name: m.name, role: m.role })} title="Change role">Role</button>
+                                <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" onClick={() => setStatusModal({ id: m.id, name: m.name, isActive: m.isActive })} title={m.isActive ? "Deactivate" : "Activate"}>{m.isActive ? "Deactivate" : "Activate"}</button>
+                              </>
+                            )}
+                            <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" onClick={() => { setTeamMemberOpen(true); void loadTeamMember(m.id); }} title="Details">View</button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <div className="flex items-center justify-between mt-3">
+                  <div className="flex items-center gap-2">
+                    <select className="cms2-input text-xs" value={teamPageSize} onChange={(e) => { setTeamPageSize(Number(e.target.value)); setTeamPage(1); }} aria-label="Page size">
+                      {[10, 20, 50].map((s) => <option key={s} value={s}>{s} / page</option>)}
+                    </select>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline" disabled={teamPage <= 1} onClick={() => setTeamPage((p) => Math.max(1, p - 1))}>Prev</button>
+                    <span className="text-xs">Page {teamPage} of {Math.max(1, Math.ceil(teamCount / teamPageSize))}</span>
+                    <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline" disabled={teamPage >= Math.ceil(teamCount / teamPageSize)} onClick={() => setTeamPage((p) => p + 1)}>Next</button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+      </div>
+
+      {/* Row 5 — My Newsroom Workspace (full width, 2×2 grid inside) */}
+      <section className="space-y-6">
+        <div className="space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <h3 className="cms2-h3">My Newsroom Workspace</h3>
+            <span className="cms2-caption text-[var(--cms2-text-muted)]">Assignments, submissions, corrections, and the editorial queue</span>
+          </div>
+          <div className="grid lg:grid-cols-2 gap-6">
+            {/* Column 1: Top Contributors (Row 1 Left) + Editorial Queue / My Assignments (Row 2 Left) */}
+            <div className="space-y-4 min-w-0">
+              {isEditor && (
+                <section className="cms2-card p-5 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)] min-w-0">
+                  <div className="flex items-center justify-between mb-4">
+                    <h3 className="cms2-h3">Top Contributors</h3>
+                    <div className="cms2-caption text-[var(--cms2-text-muted)]">D1-backed · {contribCount} contributors</div>
+                  </div>
+                  {contribLoading && (
+                    <div className="space-y-2">
+                      {[0, 1, 2].map((i) => <div key={i} className="cms2-card p-3 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)] animate-pulse h-14" />)}
+                    </div>
+                  )}
+                  {contribError && !contribLoading && (
+                    <div className="cms2-card p-4 border-[var(--cms2-warning)] bg-[var(--cms2-warning-soft)]">
+                      <p className="cms2-text-warning text-sm">{contribError}</p>
+                      <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline mt-2" onClick={() => void loadContributors()}>Retry</button>
+                    </div>
+                  )}
+                  {!contribLoading && !contribError && contribLeaderboard.length > 0 && (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs min-w-full">
+                        <thead><tr className="text-left text-[var(--cms2-text-muted)]"><th className="py-1">Contributor</th><th className="py-1">Articles</th><th className="py-1">Lifetime Views</th><th className="py-1">Views 30d (pub. window)</th></tr></thead>
+                        <tbody className="divide-y divide-[var(--cms2-border)]">
+                          {contribLeaderboard.map((c: any) => (
+                            <tr key={c.authorName} className="border-t border-[var(--cms2-border)] hover:bg-[var(--cms2-muted-soft)]">
+                              <td className="py-1">
+                                {c.slug ? (
+                                  <a href={`/authors/${encodeURIComponent(c.slug)}`} target="_blank" rel="noreferrer" className="text-[var(--cms2-heading)] font-medium hover:underline">{c.authorName}</a>
+                                ) : (
+                                  <button type="button" className="text-[var(--cms2-heading)] font-medium" onClick={() => { setContribProfileOpen(true); void loadContributorProfile(c.authorName); }}>{c.authorName}</button>
+                                )}
+                              </td>
+                              <td className="py-1">{c.articleCount}</td>
+                              <td className="py-1">{(c.lifetimeViews || 0).toLocaleString()}</td>
+                              <td className="py-1">{(c.views30d || 0).toLocaleString()}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                      <div className="flex items-center justify-between mt-3">
+                        <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline" disabled={contribPage <= 1} onClick={() => setContribPage((p) => Math.max(1, p - 1))}>Prev</button>
+                        <span className="text-xs">Page {contribPage} of {Math.max(1, Math.ceil(contribCount / contribPageSize))}</span>
+                        <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline" disabled={contribPage >= Math.ceil(contribCount / contribPageSize)} onClick={() => setContribPage((p) => p + 1)}>Next</button>
+                      </div>
+                    </div>
+                  )}
+                  {!contribLoading && !contribError && contribLeaderboard.length === 0 && (
+                    <p className="cms2-caption text-center text-[var(--cms2-text-muted)]">No contributor data (unattributed articles excluded).</p>
+                  )}
+                </section>
+              )}
+                {isReporter ? (
+                  <>
+              <section className="cms2-card p-5 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="cms2-h3">My Assignments</h3>
+                  <div className="cms2-caption text-[var(--cms2-text-muted)]">{assignCount} assignment(s)</div>
+                </div>
+                <div className="flex gap-2 overflow-x-auto pb-2 mb-3 scrollbar-hide">
+                  <button
+                    type="button"
+                    onClick={() => setReporterTab("assignments")}
+                    className={`cms2-btn cms2-btn-xs cms2-btn-outline px-3 ${reporterTab === "assignments" ? "bg-[var(--cms2-primary)] text-white border-[var(--cms2-primary)]" : ""}`}
+                  >
+                    My Assignments
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReporterTab("submissions")}
+                    className={`cms2-btn cms2-btn-xs cms2-btn-outline px-3 ${reporterTab === "submissions" ? "bg-[var(--cms2-primary)] text-white border-[var(--cms2-primary)]" : ""}`}
+                  >
+                    My Submissions
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReporterTab("corrections")}
+                    className={`cms2-btn cms2-btn-xs cms2-btn-outline px-3 ${reporterTab === "corrections" ? "bg-[var(--cms2-primary)] text-white border-[var(--cms2-primary)]" : ""}`}
+                  >
+                    Corrections Required
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReporterTab("completed")}
+                    className={`cms2-btn cms2-btn-xs cms2-btn-outline px-3 ${reporterTab === "completed" ? "bg-[var(--cms2-primary)] text-white border-[var(--cms2-primary)]" : ""}`}
+                  >
+                    Completed
+                  </button>
+                </div>
+                {assignmentsLoading && (
+                  <div className="space-y-2">
+                    {[0, 1, 2].map((i) => (
+                      <div key={i} className="cms2-card p-3 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)] animate-pulse h-16" />
+                    ))}
+                  </div>
+                )}
+                {assignmentsError && !assignmentsLoading && (
+                  <div className="cms2-card p-4 border-[var(--cms2-warning)] bg-[var(--cms2-warning-soft)]">
+                    <p className="cms2-text-warning text-sm">{assignmentsError}</p>
+                    <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline mt-2" onClick={() => void loadAssignments()}>Retry</button>
+                  </div>
+                )}
+                {!assignmentsLoading && !assignmentsError && filteredReporterAssignments().length === 0 && (
+                  <p className="cms2-caption py-4 text-center text-[var(--cms2-text-muted)]">No assignments in this view.</p>
+                )}
+                {!assignmentsLoading && !assignmentsError && filteredReporterAssignments().length > 0 && (
+                  <div className="space-y-3">{filteredReporterAssignments().map(assignmentRow)}</div>
+                )}
+              </section>
+                </>
+                  ) : (
+                    <>
+                      {editorialQueuePanel}
+                    </>
+                  )}
+                </div>
+                <div className="space-y-4 min-w-0">
+                  {/* Row 1 Right: Reporter Workload */}
+                  <section className="cms2-card p-5 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)] min-w-0">
+                    <div className="flex items-center justify-between mb-3">
+                      <h3 className="cms2-h3">Reporter Workload</h3>
+                      <div className="cms2-caption text-[var(--cms2-text-muted)]">Live from workload/reporter</div>
+                    </div>
+                    {workload.length === 0 ? (
+                      <p className="cms2-caption text-center text-[var(--cms2-text-muted)]">No workload data.</p>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-xs min-w-full">
+                          <thead><tr className="text-left text-[var(--cms2-text-muted)]"><th className="py-1">Reporter</th><th className="py-1">Active</th><th className="py-1">Overdue</th><th className="py-1">Pending Submission</th><th className="py-1">Completed</th></tr></thead>
+                          <tbody className="divide-y divide-[var(--cms2-border)]">
+                            {workload.map((w: any) => (
+                              <tr key={w.reporterId} className="border-t border-[var(--cms2-border)]">
+                                <td className="py-1">{w.reporterName}</td>
+                                <td className="py-1">{w.active}</td>
+                                <td className="py-1">{w.overdue}</td>
+                                <td className="py-1">{w.pendingSubmission}</td>
+                                <td className="py-1">{w.completed}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </section>
+                  {/* Row 2 Right: Assignment Desk (with KPI strip, filters, modals, cards) */}
+                  <div className="space-y-4 min-w-0">
+                    {/* Dashboard KPI strip */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      {card("Total", assignCount)}
+                      {card("Active", assignments.filter((a) => ["open", "in_progress", "submitted"].includes(a.status)).length)}
+                      {card("Pending Submissions", assignments.filter((a) => a.status === "submitted").length)}
+                      {card("Under Review", assignments.filter((a) => a.status === "corrections_required").length)}
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                      {card("Completed", assignments.filter((a) => a.status === "completed").length)}
+                      {card("Overdue", overdueCount)}
+                      {card("Cancelled", assignments.filter((a) => a.status === "cancelled").length)}
+                    </div>
+
+                    {/* Filters */}
+                    <div className="cms2-card p-4 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+                      <div className="flex items-center justify-between mb-2">
+                        <h3 className="cms2-h3 text-sm">Filters</h3>
+                        <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline" onClick={() => { setAssignFilters({ status: "", reporterId: "", priority: "", deadlineFrom: "", deadlineTo: "", overdue: false, search: "" }); setAssignPage(1); }}>Reset</button>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <select className="cms2-input text-xs" value={assignFilters.status} onChange={(e) => { setAssignFilters((p) => ({ ...p, status: e.target.value })); setAssignPage(1); }} aria-label="Status filter">
+                          <option value="">All Status</option>
+                          {["open", "in_progress", "submitted", "corrections_required", "completed", "cancelled"].map((s) => <option key={s} value={s}>{s.replace(/_/g, " ")}</option>)}
+                        </select>
+                        <select className="cms2-input text-xs" value={assignFilters.reporterId} onChange={(e) => { setAssignFilters((p) => ({ ...p, reporterId: e.target.value })); setAssignPage(1); }} aria-label="Reporter filter">
+                          <option value="">All Reporters</option>
+                          {reporters.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+                        </select>
+                        <select className="cms2-input text-xs" value={assignFilters.priority} onChange={(e) => { setAssignFilters((p) => ({ ...p, priority: e.target.value })); setAssignPage(1); }} aria-label="Priority filter">
+                          <option value="">All Priorities</option>
+                          {["low", "normal", "high", "urgent"].map((p) => <option key={p} value={p}>{p}</option>)}
+                        </select>
+                        <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={assignFilters.overdue} onChange={(e) => { setAssignFilters((p) => ({ ...p, overdue: e.target.checked })); setAssignPage(1); }} /> Overdue</label>
+                        <input className="cms2-input text-xs col-span-2 sm:col-span-1" type="date" value={assignFilters.deadlineFrom} onChange={(e) => { setAssignFilters((p) => ({ ...p, deadlineFrom: e.target.value })); setAssignPage(1); }} aria-label="Deadline from" />
+                        <input className="cms2-input text-xs" type="date" value={assignFilters.deadlineTo} onChange={(e) => { setAssignFilters((p) => ({ ...p, deadlineTo: e.target.value })); setAssignPage(1); }} aria-label="Deadline to" />
+                        <input className="cms2-input text-xs col-span-2 sm:col-span-2" type="search" placeholder="Search title / ID" value={assignFilters.search} onChange={(e) => { setAssignFilters((p) => ({ ...p, search: e.target.value })); setAssignPage(1); }} aria-label="Search assignments" />
+                      </div>
+                    </div>
+
+                    {/* Create Assignment modal */}
+                    {openCreate && (
+                      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+                        <div className="cms2-card w-full max-w-lg p-5 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+                          <div className="flex items-center justify-between mb-3">
+                            <h3 className="cms2-h3">Create Assignment</h3>
+                            <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline" onClick={() => setOpenCreate(false)} aria-label="Close">Close</button>
+                          </div>
+                          <form onSubmit={createAssignment} className="space-y-3">
+                            <label className="block text-xs font-bold">Article *<select className="cms2-input mt-1" value={createArticleId} onChange={(e) => setCreateArticleId(e.target.value)} required><option value="">Select article</option>{publishableArticles.map((a) => <option key={a.id} value={a.id}>{a.title} ({a.status})</option>)}</select></label>
+                            <label className="block text-xs font-bold">Reporter *<select className="cms2-input mt-1" value={createReporterId} onChange={(e) => setCreateReporterId(e.target.value)} required><option value="">Select reporter</option>{reporters.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</select></label>
+                            <label className="block text-xs font-bold">Instructions<textarea className="cms2-input mt-1" rows={3} value={createNotes} onChange={(e) => setCreateNotes(e.target.value)} /></label>
+                            <div className="grid grid-cols-2 gap-2">
+                              <label className="block text-xs font-bold">Priority<select className="cms2-input mt-1" value={createPriority} onChange={(e) => setCreatePriority(e.target.value)}>{["low", "normal", "high", "urgent"].map((p) => <option key={p} value={p}>{p}</option>)}</select></label>
+                              <label className="block text-xs font-bold">Deadline<input className="cms2-input mt-1" type="datetime-local" value={createDeadline} onChange={(e) => setCreateDeadline(e.target.value)} /></label>
+                            </div>
+                            <div className="flex justify-end gap-2 pt-2">
+                              <button type="button" className="cms2-btn cms2-btn-outline" onClick={() => setOpenCreate(false)}>Cancel</button>
+                              <button type="submit" className="cms2-btn cms2-btn-primary" disabled={createBusy}>{createBusy ? "Saving…" : "Create"}</button>
+                            </div>
+                          </form>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Reassignment modal */}
+                    {openReassign && (
+                      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+                        <div className="cms2-card w-full max-w-md p-5 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+                          <h3 className="cms2-h3 mb-3">Reassign Reporter</h3>
+                          <select className="cms2-input w-full" value={reassignReporterId} onChange={(e) => setReassignReporterId(e.target.value)} aria-label="Reassign to reporter">
+                            <option value="">Select reporter</option>
+                            {reporters.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+                          </select>
+                          <div className="flex justify-end gap-2 mt-4">
+                            <button type="button" className="cms2-btn cms2-btn-outline" onClick={() => setOpenReassign(false)}>Cancel</button>
+                            <button type="button" className="cms2-btn cms2-btn-primary" disabled={reassignBusy || !reassignReporterId} onClick={() => reassignAssignment(openReassign, reassignReporterId)}>{reassignBusy ? "Saving…" : "Confirm"}</button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Assignment details modal */}
+                    {detailsOpen && selectedAssignment && (
+                      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+                        <div className="cms2-card w-full max-w-2xl max-h-[80vh] overflow-y-auto p-5 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+                          <div className="flex items-center justify-between mb-3">
+                            <h3 className="cms2-h3">Assignment Details</h3>
+                            <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline" onClick={() => setDetailsOpen(false)} aria-label="Close">Close</button>
+                          </div>
+                          {detailLoading && <p className="cms2-caption">Loading…</p>}
+                          {detailError && <p className="cms2-text-danger text-sm">{detailError}</p>}
+                          {selectedAssignment && !detailLoading && (
+                            <div className="space-y-3">
+                              <div className="flex items-center gap-2">
+                                <span className="text-xs font-bold">{selectedAssignment.title}</span>
+                                {statusBadge(selectedAssignment.status)}
+                                {selectedAssignment.overdue && <span className="text-[9px] px-1.5 py-0.5 rounded border border-[var(--cms2-danger)] bg-[var(--cms2-danger-soft)] text-[var(--cms2-danger-dark)]">Overdue</span>}
+                              </div>
+                              <div className="grid grid-cols-2 gap-2 text-xs">
+                                <div><span className="text-[var(--cms2-text-muted)]">Reporter:</span> {selectedAssignment.reporterName || "Unknown"}</div>
+                                <div><span className="text-[var(--cms2-text-muted)]">Priority:</span> {selectedAssignment.priority}</div>
+                                <div><span className="text-[var(--cms2-text-muted)]">Deadline:</span> {selectedAssignment.deadline ? new Date(selectedAssignment.deadline).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : "No deadline"}</div>
+                                <div><span className="text-[var(--cms2-text-muted)]">Created:</span> {selectedAssignment.createdAt ? new Date(selectedAssignment.createdAt).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" }) : "—"}</div>
+                                <div><span className="text-[var(--cms2-text-muted)]">Editor:</span> {selectedAssignment.editorName || "—"}</div>
+                                <div><span className="text-[var(--cms2-text-muted)]">Status:</span> {selectedAssignment.status.replace(/_/g, " ")}</div>
+                              </div>
+                              {selectedAssignment.notes && <p className="text-xs"><span className="text-[var(--cms2-text-muted)]">Instructions:</span> {selectedAssignment.notes}</p>}
+                              <div>
+                                <h4 className="text-xs font-bold mb-1">Feedback & Corrections</h4>
+                                {feedbackList.length === 0 ? <p className="text-xs text-[var(--cms2-text-muted)]">No feedback yet.</p> : (
+                                  <ul className="space-y-1">
+                                    {feedbackList.map((f: any) => (
+                                      <li key={f.id} className="text-xs border-l-2 border-[var(--cms2-border)] pl-2">
+                                        <span className="text-[var(--cms2-text-muted)]">{f.kind} · {f.editorName} · {f.createdAt ? new Date(f.createdAt).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" }) : ""}</span>
+                                        <div>{f.body}</div>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Assignment list */}
+                  <section className="cms2-card p-5 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)] min-w-0">
+                    <div className="flex items-center justify-between mb-3">
+                      <h3 className="cms2-h3">Assignment Desk</h3>
+                      <div className="flex items-center gap-2">
+                        <div className="cms2-caption text-[var(--cms2-text-muted)]">{assignCount} total · {assignments.length} shown</div>
+                        <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-primary" onClick={() => setOpenCreate(true)}>Create Assignment</button>
+                      </div>
+                    </div>
+                    {assignmentsLoading && (
+                      <div className="space-y-2">
+                        {[0, 1, 2, 3].map((i) => <div key={i} className="cms2-card p-3 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)] animate-pulse h-14" />)}
+                      </div>
+                    )}
+                    {assignmentsError && !assignmentsLoading && (
+                      <div className="cms2-card p-4 border-[var(--cms2-warning)] bg-[var(--cms2-warning-soft)]">
+                        <p className="cms2-text-warning text-sm">{assignmentsError}</p>
+                        <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline mt-2" onClick={() => void loadAssignments()}>Retry</button>
+                      </div>
+                    )}
+                    {!assignmentsLoading && !assignmentsError && assignments.length === 0 && (
+                      <p className="cms2-caption py-4 text-center text-[var(--cms2-text-muted)]">No assignments match the current filters.</p>
+                    )}
+                    {!assignmentsLoading && !assignmentsError && assignments.length > 0 && (
+                      <div className="space-y-3">
+                        {assignments.map((a: any) => (
+                          <div key={a.id} className="cms2-card p-3 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+                            <button type="button" className="w-full text-left" onClick={() => void openAssignmentDetails(a)}>
+                              <div className="flex items-center gap-2 mb-1">
+                                <span className="text-xs font-semibold text-[var(--cms2-heading)] line-clamp-1">{a.title || "Untitled"}</span>
+                                {statusBadge(a.status)}
+                                {a.overdue && <span className="text-[9px] px-1.5 py-0.5 rounded border border-[var(--cms2-danger)] bg-[var(--cms2-danger-soft)] text-[var(--cms2-danger-dark)]">Overdue</span>}
+                              </div>
+                              <div className="text-xs text-[var(--cms2-text-muted)] truncate">{a.reporterName || reportersById.get(a.reporterId) || "Unknown"} · {a.priority} · {a.deadline ? new Date(a.deadline).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" }) : "No deadline"} · {a.createdAt ? new Date(a.createdAt).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" }) : "—"}</div>
+                            </button>
+                            <div className="flex items-center gap-2 mt-2">
+                              {isEditor && (
+                                <>
+                                  <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" onClick={() => { setReassignReporterId(a.reporterId || ""); setOpenReassign(a.id); }}>Reassign</button>
+                                  <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" onClick={() => void openAssignmentDetails(a)}>Details</button>
+                                </>
+                              )}
+                              {isReporter && a.reporterId === userId && !["completed", "cancelled"].includes(a.status) && (
+                                <>
+                                  {a.status === "open" && <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" onClick={() => updateAssignmentStatus(a.id, "in_progress")}>Start</button>}
+                                  {a.status === "in_progress" && <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" onClick={() => updateAssignmentStatus(a.id, "submitted")}>Submit</button>}
+                                  {a.status === "corrections_required" && <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline p-1.5" onClick={() => updateAssignmentStatus(a.id, "submitted")}>Resubmit</button>}
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {assignCount > 0 && (
+                      <div className="flex items-center justify-between mt-4">
+                        <div className="flex items-center gap-2">
+                          <select className="cms2-input text-xs" value={assignPageSize} onChange={(e) => { setAssignPageSize(Number(e.target.value)); setAssignPage(1); }} aria-label="Page size">
+                            {[10, 20, 50].map((s) => <option key={s} value={s}>{s} / page</option>)}
+                          </select>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline" disabled={assignPage <= 1} onClick={() => setAssignPage((p) => Math.max(1, p - 1))}>Prev</button>
+                          <span className="text-xs">Page {assignPage} of {Math.max(1, Math.ceil(assignCount / assignPageSize))}</span>
+                          <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline" disabled={assignPage >= Math.ceil(assignCount / assignPageSize)} onClick={() => setAssignPage((p) => p + 1)}>Next</button>
+                        </div>
+                      </div>
+                    )}
+                  </section>
+                </div>
+              </div>
+            </div>
+      </section>
+
+      {/* Contributor Profile Modal */}
+      {contribProfileOpen && contribProfile && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="cms2-card w-full max-w-2xl max-h-[85vh] overflow-y-auto p-5 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="cms2-h3">Contributor Profile — {contribProfile.name}</h3>
+              <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline" onClick={() => setContribProfileOpen(false)} aria-label="Close">Close</button>
+            </div>
+            {contribProfileLoading && <p className="cms2-caption">Loading…</p>}
+            {contribProfileError && <p className="cms2-text-danger text-sm">{contribProfileError}</p>}
+            {contribProfile && !contribProfileLoading && (
+              <div className="space-y-3">
+                <div className="flex items-start gap-3">
+                  {contribProfile.avatar
+                    ? <img src={contribProfile.avatar} alt="" className="w-14 h-14 rounded-full object-cover border border-[var(--cms2-border)] shrink-0" />
+                    : <span className="w-14 h-14 rounded-full bg-[var(--cms2-muted-soft)] text-[var(--cms2-primary)] flex items-center justify-center font-bold text-lg shrink-0">{(contribProfile.name || "?").charAt(0).toUpperCase()}</span>}
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-[var(--cms2-heading)] truncate">{contribProfile.name}</p>
+                    <p className="cms2-caption text-[var(--cms2-text-muted)]">{contribProfile.designation || contribProfile.role || "Contributor"}</p>
+                    {contribProfile.bio && <p className="text-xs text-[var(--cms2-text-muted)] mt-1">{contribProfile.bio}</p>}
+                    <div className="flex flex-wrap gap-2 mt-2">
+                      {contribProfile.hasPublicProfile && contribProfile.slug && (
+                        <a href={`/authors/${encodeURIComponent(contribProfile.slug)}`} target="_blank" rel="noreferrer" className="cms2-btn cms2-btn-xs cms2-btn-outline">Public author profile · /authors/{contribProfile.slug}</a>
+                      )}
+                      {contribProfile.userId
+                        ? <span className="cms2-btn cms2-btn-xs cms2-btn-outline" title="Existing account — no duplicate profile created">Internal account · {contribProfile.role || "member"}</span>
+                        : !contribProfile.hasPublicProfile && <span className="cms2-btn cms2-btn-xs cms2-btn-outline">No public profile / unattributed</span>}
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Role</span>{contribProfile.role || "—"}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Articles</span>{contribProfile.totalArticles}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Published</span>{contribProfile.publishedCount}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Draft</span>{contribProfile.draftCount}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Pending</span>{contribProfile.pendingCount}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Lifetime Views</span>{(contribProfile.lifetimeViews || 0).toLocaleString()}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Views 7d</span>{(contribProfile.views7d || 0).toLocaleString()}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Views 30d</span>{(contribProfile.views30d || 0).toLocaleString()}</div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Completed Assignments</span>{contribProfile.completedAssignments}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Overdue Assignments</span>{contribProfile.overdueAssignments}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Corrections Requested</span>{contribProfile.correctionsRequested}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Resubmissions</span>{contribProfile.resubmissions}</div>
+                </div>
+                <div>
+                  <h4 className="text-xs font-bold mb-1">Recent Articles</h4>
+                  {contribProfile.recentArticles.length === 0 ? <p className="text-xs text-[var(--cms2-text-muted)]">No articles.</p> : (
+                    <ul className="space-y-1 text-xs">
+                      {contribProfile.recentArticles.map((a: any) => (
+                        <li key={a.id} className="border-t border-[var(--cms2-border)] py-1">{a.title || "Untitled"} — {a.status} · {a.views || 0} views</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+                <div>
+                  <h4 className="text-xs font-bold mb-1">Assignment History</h4>
+                  {contribProfile.assignmentHistory.length === 0 ? <p className="text-xs text-[var(--cms2-text-muted)]">No assignments.</p> : (
+                    <ul className="space-y-1 text-xs">
+                      {contribProfile.assignmentHistory.map((a: any) => (
+                        <li key={a.id} className="border-t border-[var(--cms2-border)] py-1">{a.title || "Untitled"} — {a.status} · {a.priority} · {a.deadline || "No deadline"}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Team Member Detail Modal */}
+      {teamMemberOpen && teamMember && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="cms2-card w-full max-w-lg p-5 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="cms2-h3">Team Member — {teamMember.name}</h3>
+              <button type="button" className="cms2-btn cms2-btn-xs cms2-btn-outline" onClick={() => setTeamMemberOpen(false)} aria-label="Close">Close</button>
+            </div>
+            {teamMemberLoading && <p className="cms2-caption">Loading…</p>}
+            {teamMemberError && <p className="cms2-text-danger text-sm">{teamMemberError}</p>}
+            {teamMember && !teamMemberLoading && (
+              <div className="space-y-3">
+                <div className="flex items-start gap-3">
+                  {teamMember.avatar
+                    ? <img src={teamMember.avatar} alt="" className="w-14 h-14 rounded-full object-cover border border-[var(--cms2-border)] shrink-0" />
+                    : <span className="w-14 h-14 rounded-full bg-[var(--cms2-muted-soft)] text-[var(--cms2-primary)] flex items-center justify-center font-bold text-lg shrink-0">{(teamMember.name || "?").charAt(0).toUpperCase()}</span>}
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-[var(--cms2-heading)] truncate">{teamMember.name}</p>
+                    <p className="cms2-caption text-[var(--cms2-text-muted)]">{teamMember.designation || teamMember.role || "Team member"}</p>
+                    {teamMember.bio && <p className="text-xs text-[var(--cms2-text-muted)] mt-1">{teamMember.bio}</p>}
+                    <div className="flex flex-wrap gap-2 mt-2">
+                      {teamMember.hasPublicProfile && teamMember.slug && (
+                        <a href={`/authors/${encodeURIComponent(teamMember.slug)}`} target="_blank" rel="noreferrer" className="cms2-btn cms2-btn-xs cms2-btn-outline">Public author profile · /authors/{teamMember.slug}</a>
+                      )}
+                      {teamMember.userId
+                        ? <span className="cms2-btn cms2-btn-xs cms2-btn-outline" title="Existing account — no duplicate profile created">Internal account · {teamMember.role || "member"}</span>
+                        : !teamMember.hasPublicProfile && <span className="cms2-btn cms2-btn-xs cms2-btn-outline">No public profile / unattributed</span>}
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Role</span>{teamMember.role}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Status</span>{teamMember.isActive ? "Active" : "Inactive"}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Articles Authored</span>{teamMember.articlesAuthored}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Published</span>{teamMember.publishedCount}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Draft</span>{teamMember.draftCount}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Pending</span>{teamMember.pendingCount}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Lifetime Views</span>{(teamMember.lifetimeViews || 0).toLocaleString()}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Active Assignments</span>{teamMember.activeAssignments}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Completed Assignments</span>{teamMember.completedAssignments}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Overdue Assignments</span>{teamMember.overdueAssignments}</div>
+                  <div><span className="cms2-caption block text-[var(--cms2-text-muted)]">Joined</span>{teamMember.createdAt ? new Date(teamMember.createdAt).toLocaleDateString("en-IN") : "—"}</div>
+                </div>
+                <div>
+                  <h4 className="text-xs font-bold mb-1">Assignment History</h4>
+                  {teamMember.assignmentHistory.length === 0 ? <p className="text-xs text-[var(--cms2-text-muted)]">No assignments.</p> : (
+                    <ul className="space-y-1 text-xs">
+                      {teamMember.assignmentHistory.map((a: any) => (
+                        <li key={a.id} className="border-t border-[var(--cms2-border)] py-1">{a.title || "Untitled"} — {a.status} · {a.priority}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+                <p className="cms2-caption text-[var(--cms2-text-muted)]">Contributor profile: see Contributors Intelligence for performance analytics.</p>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Role Change Modal */}
+      {roleModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="cms2-card w-full max-w-md p-5 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+            <h3 className="cms2-h3 mb-3">Change Role — {roleModal.name}</h3>
+            <p className="cms2-caption text-[var(--cms2-text-muted)] mb-3">Current role: {roleModal.role}</p>
+            <select className="cms2-input w-full" value={roleModal.role} onChange={(e) => { setRoleModal({ ...roleModal, role: e.target.value }); }} aria-label="New role">
+              {["superadmin", "admin", "editor", "reporter", "user", "advertiser"].map((r) => <option key={r} value={r}>{r}</option>)}
+            </select>
+            <div className="flex justify-end gap-2 mt-4">
+              <button type="button" className="cms2-btn cms2-btn-outline" onClick={() => setRoleModal(null)}>Cancel</button>
+              <button type="button" className="cms2-btn cms2-btn-primary" disabled={roleBusy[roleModal.id]} onClick={handleRoleChange}>{roleBusy[roleModal.id] ? "Saving…" : "Confirm"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Account Status Modal */}
+      {statusModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="cms2-card w-full max-w-md p-5 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+            <h3 className="cms2-h3 mb-3">Account Status — {statusModal.name}</h3>
+            <p className="cms2-caption text-[var(--cms2-text-muted)] mb-3">{statusModal.isActive ? "Deactivate account?" : "Activate account?"}</p>
+            <div className="flex justify-end gap-2 mt-4">
+              <button type="button" className="cms2-btn cms2-btn-outline" onClick={() => setStatusModal(null)}>Cancel</button>
+              <button type="button" className="cms2-btn cms2-btn-primary" disabled={statusBusy[statusModal.id]} onClick={handleStatusChange}>{statusBusy[statusModal.id] ? "Saving…" : "Confirm"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Row 8 — News Performance */}
+      <section className="cms2-card p-5 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+        <div className="flex items-center justify-between mb-4">
+          <h3 className="cms2-h3">News Performance</h3>
+          <div className="cms2-caption text-[var(--cms2-text-muted)]">{totalViews.toLocaleString("en-IN")} total views · {breakingCount} breaking live</div>
+        </div>
+
+        {/* Daily View Tracker + Publishing Trend side-by-side (50/50) */}
+        <div className="grid lg:grid-cols-2 gap-6 mb-6">
+          <div className="cms2-card p-4 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+            <TrafficChart
+              data={dashboard.charts?.dailyViews ?? []}
+              data90={dashboard.charts?.dailyViews90 ?? []}
+              lifetimeData={dashboard.charts?.lifetimeViews ?? []}
+            />
+          </div>
+          <div className="cms2-card p-4 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+            <PublishingTrend
+              data={dashboard.charts?.publishingTrend ?? []}
+              dailyData={dashboard.charts?.publishingDaily ?? []}
+              lifetimeData={dashboard.charts?.publishingLifetime ?? []}
+            />
+          </div>
+        </div>
+
+        {/* Analytics cards below charts */}
+        <NewsAnalyticsModule dashboard={dashboard} overview={overview} token={token} />
+
+        {/* Phase 2: Publishing Targets */}
+        {isEditor && (
+          <section className="cms2-card p-5 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)] mt-6">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="cms2-h3">Publishing Targets</h3>
+              <div className="cms2-caption text-[var(--cms2-text-muted)]">Daily · Weekly · Monthly targets (adjustable)</div>
+            </div>
+            <div className="grid sm:grid-cols-3 gap-4">
+              <div className="cms2-card p-4 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+                <p className="cms2-caption text-[var(--cms2-text-muted)] mb-2">Daily Target</p>
+                <div className="flex items-baseline gap-1 mb-2">
+                  <span className="text-xl font-bold text-[var(--cms2-heading)]">{publishedToday}</span>
+                  <span className="text-[10px] text-[var(--cms2-text-muted)]">/ {dailyTarget}</span>
+                </div>
+                <div className="w-full bg-[var(--cms2-border)] h-1.5 rounded-full overflow-hidden">
+                  <div
+                    className="bg-[var(--cms2-primary)] h-full"
+                    style={{ width: `${dailyTargetPct}%` }}
+                  />
+                </div>
+                <p className="cms2-caption mt-1 text-[var(--cms2-text-muted)]">
+                  {dailyTargetPct}% of target · {Math.max(0, dailyTarget - publishedToday)} remaining
+                </p>
+              </div>
+              <div className="cms2-card p-4 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+                <p className="cms2-caption text-[var(--cms2-text-muted)] mb-2">Weekly Target</p>
+                <div className="flex items-baseline gap-1 mb-2">
+                  <span className="text-xl font-bold text-[var(--cms2-heading)]">{publishedThisWeek}</span>
+                  <span className="text-[10px] text-[var(--cms2-text-muted)]">/ {weeklyTarget}</span>
+                </div>
+                <div className="w-full bg-[var(--cms2-border)] h-1.5 rounded-full overflow-hidden">
+                  <div
+                    className="bg-[var(--cms2-primary)] h-full"
+                    style={{ width: `${weeklyTargetPct}%` }}
+                  />
+                </div>
+                <p className="cms2-caption mt-1 text-[var(--cms2-text-muted)]">
+                  {weeklyTargetPct}% of target · {Math.max(0, weeklyTarget - publishedThisWeek)} remaining
+                </p>
+              </div>
+              <div className="cms2-card p-4 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+                <p className="cms2-caption text-[var(--cms2-text-muted)] mb-2">Monthly Target</p>
+                <div className="flex items-baseline gap-1 mb-2">
+                  <span className="text-xl font-bold text-[var(--cms2-heading)]">{publishedThisMonth}</span>
+                  <span className="text-[10px] text-[var(--cms2-text-muted)]">/ {monthlyTarget}</span>
+                </div>
+                <div className="w-full bg-[var(--cms2-border)] h-1.5 rounded-full overflow-hidden">
+                  <div
+                    className="bg-[var(--cms2-primary)] h-full"
+                    style={{ width: `${monthlyTargetPct}%` }}
+                  />
+                </div>
+                <p className="cms2-caption mt-1 text-[var(--cms2-text-muted)]">
+                  {monthlyTargetPct}% of target · {Math.max(0, monthlyTarget - publishedThisMonth)} remaining
+                </p>
+              </div>
+            </div>
+            <div className="mt-4 flex gap-2">
+              <div className="cms2-card p-3 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mb-1">Daily Target</label>
+                <input
+                  type="number"
+                  value={dailyTarget}
+                  onChange={(e) => setDailyTarget(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-2 py-1 rounded border border-[var(--cms2-border)] bg-[var(--cms2-bg)] text-sm focus:outline-none focus:border-[var(--cms2-primary)]"
+                />
+              </div>
+              <div className="cms2-card p-3 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mb-1">Weekly Target</label>
+                <input
+                  type="number"
+                  value={weeklyTarget}
+                  onChange={(e) => setWeeklyTarget(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-2 py-1 rounded border border-[var(--cms2-border)] bg-[var(--cms2-bg)] text-sm focus:outline-none focus:border-[var(--cms2-primary)]"
+                />
+              </div>
+              <div className="cms2-card p-3 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mb-1">Monthly Target</label>
+                <input
+                  type="number"
+                  value={monthlyTarget}
+                  onChange={(e) => setMonthlyTarget(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-2 py-1 rounded border border-[var(--cms2-border)] bg-[var(--cms2-bg)] text-sm focus:outline-none focus:border-[var(--cms2-primary)]"
+                />
+              </div>
+            </div>
+          </section>
+        )}
+      </section>
+
+      {/* Quick Insights (position 7) — verified observations, no duplicate KPI cards */}
+      <section className="cms2-card p-5 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+        <div className="flex items-center justify-between mb-4">
+          <h3 className="cms2-h3">Quick Insights</h3>
+          <span className="cms2-caption text-[var(--cms2-text-muted)]">Genuine data only · Asia/Kolkata (IST)</span>
+        </div>
+        <div className="grid sm:grid-cols-2 gap-4">
+          <div className="cms2-card p-4 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+            <p className="cms2-caption text-[var(--cms2-text-muted)] mb-2">Overdue scheduled publications</p>
+            <p className="text-sm font-semibold text-[var(--cms2-heading)]">{overdueScheduled > 0 ? `${overdueScheduled} past their publish time` : "None overdue"}</p>
+            <p className="cms2-caption mt-1 text-[var(--cms2-text-muted)]">Scheduled items whose publish time has passed — review or reschedule in the Editorial Queue.</p>
+          </div>
+          <div className="cms2-card p-4 rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)]">
+            <p className="cms2-caption text-[var(--cms2-text-muted)] mb-2">Unattributed articles</p>
+            <p className="text-sm font-semibold text-[var(--cms2-heading)]">{unattributedArticles > 0 ? `${unattributedArticles} without a resolved author` : "All attributed"}</p>
+            <p className="cms2-caption mt-1 text-[var(--cms2-text-muted)]">Articles lacking an author identity — attribution/data-quality gap. Full leaderboard in Contributors Intelligence.</p>
+          </div>
+        </div>
+        {overdueScheduled === 0 && unattributedArticles === 0 && (
+          <p className="cms2-caption mt-3 text-[var(--cms2-text-muted)]">No actionable items right now.</p>
+        )}
+      </section>
+
+      {/* Create Assignment Modal */}
+      {openCreate && (
+        <div className="cms2-modal-overlay fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm" onClick={() => setOpenCreate(false)}>
+          <div className="cms2-card p-6 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)] max-w-md w-full shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <h3 className="cms2-h3 mb-4">Create Assignment</h3>
+            <p className="cms2-caption text-[var(--cms2-text-muted)] mb-4">Assign a story to a reporter with priority and deadline.</p>
+            <form onSubmit={createAssignment} className="space-y-3">
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mb-1">Article</label>
+                <select
+                  value={createArticleId}
+                  onChange={(e) => setCreateArticleId(e.target.value)}
+                  className="w-full px-3 py-2 rounded border border-[var(--cms2-border)] bg-[var(--cms2-bg)] text-sm focus:outline-none focus:border-[var(--cms2-primary)]"
+                >
+                  <option value="">Select article (draft or pending)</option>
+                  {publishableArticles.map((a) => (
+                    <option key={a.id} value={a.id}>{a.title} ({a.status})</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mb-1">Reporter</label>
+                <select
+                  value={createReporterId}
+                  onChange={(e) => setCreateReporterId(e.target.value)}
+                  className="w-full px-3 py-2 rounded border border-[var(--cms2-border)] bg-[var(--cms2-bg)] text-sm focus:outline-none focus:border-[var(--cms2-primary)]"
+                >
+                  <option value="">Select reporter</option>
+                  {reporters.map((r) => (
+                    <option key={r.id} value={r.id}>{r.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mb-1">Priority</label>
+                <select
+                  value={createPriority}
+                  onChange={(e) => setCreatePriority(e.target.value)}
+                  className="w-full px-3 py-2 rounded border border-[var(--cms2-border)] bg-[var(--cms2-bg)] text-sm focus:outline-none focus:border-[var(--cms2-primary)]"
+                >
+                  <option value="low">Low</option>
+                  <option value="normal">Normal</option>
+                  <option value="high">High</option>
+                  <option value="urgent">Urgent</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mb-1">Deadline</label>
+                <input
+                  type="datetime-local"
+                  value={createDeadline}
+                  onChange={(e) => setCreateDeadline(e.target.value)}
+                  className="w-full px-3 py-2 rounded border border-[var(--cms2-border)] bg-[var(--cms2-bg)] text-sm focus:outline-none focus:border-[var(--cms2-primary)]"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mb-1">Notes</label>
+                <textarea
+                  value={createNotes}
+                  onChange={(e) => setCreateNotes(e.target.value)}
+                  rows={3}
+                  className="w-full px-3 py-2 rounded border border-[var(--cms2-border)] bg-[var(--cms2-bg)] text-sm focus:outline-none focus:border-[var(--cms2-primary)]"
+                />
+              </div>
+              <div className="flex justify-end gap-2 mt-4">
+                <button type="button" className="cms2-btn cms2-btn-outline px-4 py-2" onClick={() => setOpenCreate(false)}>Cancel</button>
+                <button type="submit" className="cms2-btn cms2-btn-primary px-4 py-2" disabled={createBusy || !createReporterId || !isEditorPlus || schemaMissing}>
+                  {createBusy ? "Creating…" : "Create Assignment"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Reassign Modal */}
+      {openReassign && (
+        <div className="cms2-modal-overlay fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm" onClick={() => setOpenReassign(false)}>
+          <div className="cms2-card p-6 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)] max-w-md w-full shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <h3 className="cms2-h3 mb-4">Reassign Assignment</h3>
+            <p className="cms2-caption text-[var(--cms2-text-muted)] mb-4">Choose a different reporter for this assignment.</p>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mb-1">New Reporter</label>
+                <select
+                  value={reassignReporterId}
+                  onChange={(e) => setReassignReporterId(e.target.value)}
+                  className="w-full px-3 py-2 rounded border border-[var(--cms2-border)] bg-[var(--cms2-bg)] text-sm focus:outline-none focus:border-[var(--cms2-primary)]"
+                >
+                  <option value="">Select reporter</option>
+                  {reporters.map((r) => (
+                    <option key={r.id} value={r.id}>{r.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex justify-end gap-2 mt-4">
+                <button type="button" className="cms2-btn cms2-btn-outline px-4 py-2" onClick={() => setOpenReassign(false)}>Cancel</button>
+                <button type="button" className="cms2-btn cms2-btn-primary px-4 py-2" onClick={() => reassignAssignment(openReassign || "", reassignReporterId)} disabled={!reassignReporterId || reassignBusy || !isEditorPlus || schemaMissing}>
+                  {reassignBusy ? "Reassigning…" : "Reassign"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Feedback Modal */}
+      {openFeedback && (
+        <div className="cms2-modal-overlay fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm" onClick={() => setOpenFeedback(false)}>
+          <div className="cms2-card p-6 rounded-xl border border-[var(--cms2-border)] bg-[var(--cms2-surface)] max-w-md w-full shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <h3 className="cms2-h3 mb-4">Editorial Feedback</h3>
+            <p className="cms2-caption text-[var(--cms2-text-muted)] mb-4">Send correction request or comment to the reporter.</p>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-[var(--cms2-text-muted)] mb-1">Feedback</label>
+                <textarea
+                  value={feedbackBody}
+                  onChange={(e) => setFeedbackBody(e.target.value)}
+                  rows={4}
+                  placeholder="Describe corrections needed…"
+                  className="w-full px-3 py-2 rounded border border-[var(--cms2-border)] bg-[var(--cms2-bg)] text-sm focus:outline-none focus:border-[var(--cms2-primary)]"
+                />
+              </div>
+              <div className="flex justify-end gap-2 mt-4">
+                <button type="button" className="cms2-btn cms2-btn-outline px-4 py-2" onClick={() => setOpenFeedback(null)}>Cancel</button>
+                <button type="button" className="cms2-btn cms2-btn-primary px-4 py-2" onClick={() => addFeedback(openFeedback || "")} disabled={!feedbackBody.trim() || !isEditorPlus || schemaMissing}>
+                  Send Feedback
+                </button>
               </div>
             </div>
           </div>

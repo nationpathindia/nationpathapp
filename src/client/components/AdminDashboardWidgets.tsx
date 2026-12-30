@@ -225,7 +225,43 @@ function emptyWidget(title: string, desc: string, icon: React.ReactNode) {
 }
 
 /* ------------------------------------------------------------------ */
-/*  TrafficChart — line / area chart with axes and tooltips           */
+/*  Threshold helpers                                                 */
+/* ------------------------------------------------------------------ */
+interface ThresholdBand { min: number; max: number | null; label: string; color: string; bg: string; }
+const VIEW_BANDS: readonly ThresholdBand[] = [
+  { min: -Infinity, max: 1000, label: "Under 1,000", color: "#dc2626", bg: "rgba(220,38,38,0.12)" },
+  { min: 1000, max: 2500, label: "1,000 – 2,499", color: "#eab308", bg: "rgba(234,179,8,0.14)" },
+  { min: 2500, max: 9000, label: "2,500 – 8,999", color: "#f97316", bg: "rgba(249,115,22,0.14)" },
+  { min: 9000, max: 15001, label: "9,000 – 15,000", color: "#22c55e", bg: "rgba(34,197,94,0.14)" },
+  { min: 15001, max: null, label: "Above 15,000", color: "#166534", bg: "rgba(22,101,52,0.16)" },
+];
+const PUBLISH_BANDS: readonly ThresholdBand[] = [
+  { min: -Infinity, max: 20, label: "Under 20", color: "#dc2626", bg: "rgba(220,38,38,0.12)" },
+  { min: 20, max: 30, label: "20 – 29", color: "#f97316", bg: "rgba(249,115,22,0.14)" },
+  { min: 30, max: null, label: "30+", color: "#16a34a", bg: "rgba(22,163,74,0.14)" },
+];
+function viewBand(v: number): ThresholdBand { return VIEW_BANDS.find((b) => v >= b.min && (b.max === null || v < b.max)) ?? VIEW_BANDS[VIEW_BANDS.length - 1]; }
+function publishBand(v: number): ThresholdBand { return PUBLISH_BANDS.find((b) => v >= b.min && (b.max === null || v < b.max)) ?? PUBLISH_BANDS[PUBLISH_BANDS.length - 1]; }
+function fmtDateLabel(label: string): string {
+  const raw = String(label ?? "");
+  if (/^\d{4}-\d{2}-\d{2}/.test(raw)) {
+    const d = new Date(raw.slice(0, 10) + "T00:00:00Z");
+    if (!Number.isNaN(d.getTime())) {
+      return d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "2-digit", month: "short", year: "numeric" });
+    }
+  }
+  return raw;
+}
+function fmtShortDate(label: string, range: string): string {
+  const d = new Date(String(label) + "T00:00:00Z");
+  if (Number.isNaN(d.getTime())) return String(label);
+  if (range === "lifetime") return d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", year: "numeric", month: "short" });
+  if (range === "90d" || range === "30d") return d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short" });
+  return d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "2-digit", month: "short" });
+}
+
+/* ------------------------------------------------------------------ */
+/*  TrafficChart — line / area chart with axes, tooltips, thresholds    */
 /* ------------------------------------------------------------------ */
 export function TrafficChart({
   data,
@@ -236,24 +272,35 @@ export function TrafficChart({
   data90: Array<{ label: string; views: number }>;
   lifetimeData: Array<{ label: string; views: number }>;
 }) {
-  const [range, setRange] = useState<"24h" | "7d" | "30d" | "lifetime">("24h");
-  const [tooltip, setTooltip] = useState<{ label: string; views: number; index: number } | null>(null);
-  const rawSeries = range === "30d" ? data90 : range === "lifetime" ? lifetimeData : data;
+  const [range, setRange] = useState<"7d" | "30d" | "90d" | "lifetime">("30d");
+  const [tooltip, setTooltip] = useState<{ index: number; x: number; y: number } | null>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const rawSeries = range === "30d" ? data.slice(-30) : range === "7d" ? data.slice(-7) : range === "90d" ? data90 : lifetimeData;
   const series = normalizeChartPoints<{ label: string; views: number }>(rawSeries, "views");
   const maxViews = series.length > 0 ? Math.max(...series.map((d) => d.views)) : 0;
   const totalViews = series.reduce((s, d) => s + d.views, 0);
   const avgViews = series.length > 0 ? Math.round(totalViews / series.length) : 0;
   const peak = series.length > 0 ? series.reduce((a, b) => (b.views > a.views ? b : a)) : null;
+  const peakIdx = peak ? series.indexOf(peak) : -1;
 
-  const formatLabel = (label: string, range: string): string => {
-    const d = new Date(label + "T00:00:00Z");
-    if (range === "24h") return d.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: false });
-    if (range === "7d") return d.toLocaleDateString("en-IN", { weekday: "short", day: "2-digit", month: "short" });
-    if (range === "30d") return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
-    return d.toLocaleDateString("en-IN", { year: "numeric", month: "short" });
+  const vbW = 520; const vbH = 300; const plotL = 56; const plotR = 496; const plotT = 40; const plotB = 252;
+  const plotW = plotR - plotL; const plotH = plotB - plotT;
+  const xAt = (i: number) => plotL + (i / Math.max(1, series.length - 1)) * plotW;
+  const yAt = (v: number) => plotB - (v / Math.max(1, maxViews)) * plotH;
+
+  const hoverPoint = (i: number) => {
+    const svg = svgRef.current; const wrap = wrapRef.current;
+    if (!svg || !wrap) return;
+    const pt = { x: xAt(i), y: yAt(series[i].views) };
+    const rect = svg.getBoundingClientRect(); const wrect = wrap.getBoundingClientRect();
+    const scale = Math.min(rect.width / vbW, rect.height / vbH);
+    const offX = (rect.width - vbW * scale) / 2;
+    const offY = (rect.height - vbH * scale) / 2;
+    const sx = rect.left - wrect.left + offX + pt.x * scale;
+    const sy = rect.top - wrect.top + offY + pt.y * scale;
+    setTooltip({ index: i, x: sx, y: sy });
   };
-
-  const peakTime = peak ? formatLabel(peak.label, range) : "—";
 
   return (
     <section className="cms2-widget-card">
@@ -263,14 +310,14 @@ export function TrafficChart({
           <p className="text-[11px] cms2-text-muted">Article views · Asia/Kolkata windows · not impressions or events</p>
         </div>
         <div className="cms2-range-toggle">
-          {(["24h", "7d", "30d", "lifetime"] as const).map((r) => (
+          {(["7d", "30d", "90d", "lifetime"] as const).map((r) => (
             <button
               key={r}
               type="button"
-              onClick={() => setRange(r)}
+              onClick={() => { setRange(r); setTooltip(null); }}
               className={`cms2-range-btn ${range === r ? "active" : ""}`}
             >
-              {r === "24h" ? "24 Hours" : r === "7d" ? "7 Days" : r === "30d" ? "30 Days" : "Lifetime"}
+              {r === "7d" ? "7 Days" : r === "30d" ? "30 Days" : r === "90d" ? "90 Days" : "Lifetime"}
             </button>
           ))}
         </div>
@@ -280,97 +327,156 @@ export function TrafficChart({
           emptyWidget("No traffic data", "No audience traffic recorded for this range yet.", <BarChart3 size={30} />)
         ) : (
           <>
-            <div className="cms2-chart-wrap relative" role="img" aria-label={`Traffic chart for ${range}`}>
-              <svg width="100%" height="100%" viewBox="0 0 520 300" preserveAspectRatio="none">
+            <div className="cms2-chart-wrap relative" ref={wrapRef} role="img" aria-label={`Traffic chart for ${range}`}>
+              <svg ref={svgRef} width="100%" height="100%" viewBox={`0 0 ${vbW} ${vbH}`} preserveAspectRatio="xMidYMid meet">
                 <defs>
                   <linearGradient id="traffic-gradient" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor="var(--cms2-primary)" stopOpacity="0.35" />
-                    <stop offset="100%" stopColor="var(--cms2-primary)" stopOpacity="0" />
+                    <stop offset="0%" stopColor="#0f6b7a" stopOpacity="0.3" />
+                    <stop offset="100%" stopColor="#0f6b7a" stopOpacity="0" />
                   </linearGradient>
                 </defs>
-                {/* Y-axis labels — fixed 5 ticks, never overlapping */}
+                {/* Y-axis labels */}
                 {[0, 1, 2, 3, 4].map((i) => {
                   const frac = i / 4;
-                  const y = 252 - frac * 190;
+                  const y = plotB - frac * plotH;
                   const val = Math.round(maxViews * (1 - frac));
                   return (
                     <g key={`y-${i}`}>
-                      <line x1={46} x2={56} y1={y} y2={y} stroke="var(--cms2-border)" strokeWidth="1" />
-                      <text x={36} y={y + 4} fill="var(--cms2-text-muted)" fontSize="10" textAnchor="end" fontFamily="monospace">
+                      <line x1={plotL - 10} x2={plotL} y1={y} y2={y} stroke="var(--cms2-border)" strokeWidth="1" />
+                      <text x={plotL - 14} y={y + 4} fill="var(--cms2-text-muted)" fontSize="10" textAnchor="end" fontFamily="monospace">
                         {val.toLocaleString("en-IN")}
                       </text>
                     </g>
                   );
                 })}
-                {/* X-axis labels — skip labels when too many to prevent overlap */}
+                {/* X-axis labels */}
                 {series.map((d, i) => {
-                  const step = series.length > 20 ? Math.ceil(series.length / 12) : 1;
+                  const step = series.length > 14 ? Math.ceil(series.length / 10) : 1;
                   if (i % step !== 0 && i !== series.length - 1) return null;
-                  const x = 56 + (i / Math.max(1, series.length - 1)) * 440;
-                  const y = 266;
+                  const x = xAt(i);
                   return (
                     <g key={`x-${i}`}>
-                      <line x1={x} x2={x} y1={252} y2={256} stroke="var(--cms2-border)" strokeWidth="1" />
-                      <text x={x} y={y + 14} fill="var(--cms2-text-muted)" fontSize="10" textAnchor="middle" fontFamily="monospace">
-                        {formatLabel(d.label, range)}
+                      <line x1={x} x2={x} y1={plotB} y2={plotB + 4} stroke="var(--cms2-border)" strokeWidth="1" />
+                      <text x={x} y={plotB + 18} fill="var(--cms2-text-muted)" fontSize="9" textAnchor="middle" fontFamily="monospace">
+                        {fmtShortDate(d.label, range)}
                       </text>
                     </g>
                   );
                 })}
-                <polyline
-                  fill="none"
-                  stroke="var(--cms2-primary)"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  points={series.map((_, i) => `${56 + (i / Math.max(1, series.length - 1)) * 440},${252 - (series[i].views / Math.max(1, maxViews)) * 190}`).join(" ")}
-                />
+                {/* Area fill */}
                 <path
                   fill="url(#traffic-gradient)"
                   stroke="none"
-                  points={[
-                    `46,252`,
-                    ...series.map((d, i) => `${56 + (i / Math.max(1, series.length - 1)) * 440},${252 - (d.views / Math.max(1, maxViews)) * 190}`),
-                    `496,252`,
+                  d={[
+                    `M ${plotL},${plotB}`,
+                    ...series.map((d, i) => `L ${xAt(i)},${yAt(d.views)}`),
+                    `L ${plotR},${plotB}`,
+                    "Z",
                   ].join(" ")}
                 />
+                {/* Gridlines — horizontal aligned to Y values, vertical aligned to X dates */}
+                {[0, 1, 2, 3, 4].map((i) => {
+                  const y = plotB - (i / 4) * plotH;
+                  return (
+                    <line
+                      key={`grid-y-${i}`}
+                      x1={plotL} x2={plotR} y1={y} y2={y}
+                      stroke="#64748b" strokeOpacity={i === 0 ? 0.45 : 0.22} strokeWidth={i === 0 ? 1.5 : 1}
+                      data-grid="true" data-grid-axis="horizontal"
+                    />
+                  );
+                })}
                 {series.map((d, i) => {
-                  const x = 56 + (i / Math.max(1, series.length - 1)) * 440;
-                  const y = 252 - (d.views / Math.max(1, maxViews)) * 190;
+                  const step = series.length > 14 ? Math.ceil(series.length / 10) : 1;
+                  if (i % step !== 0 && i !== series.length - 1) return null;
+                  const x = xAt(i);
+                  return (
+                    <line
+                      key={`grid-x-${i}`}
+                      x1={x} x2={x} y1={plotT} y2={plotB}
+                      stroke="#64748b" strokeOpacity={i === 0 ? 0.45 : 0.22} strokeWidth={i === 0 ? 1.5 : 1}
+                      data-grid="true" data-grid-axis="vertical"
+                    />
+                  );
+                })}
+                {/* Segmented line — color per point band */}
+                {series.map((d, i) => {
+                  if (i === 0) return null;
+                  const prev = series[i - 1];
+                  const color = viewBand(d.views).color;
+                  return (
+                    <line
+                      key={`seg-${i}`}
+                      x1={xAt(i - 1)} y1={yAt(prev.views)}
+                      x2={xAt(i)} y2={yAt(d.views)}
+                      stroke={color} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"
+                    />
+                  );
+                })}
+                {/* Points */}
+                {series.map((d, i) => {
+                  const band = viewBand(d.views);
                   const isActive = tooltip?.index === i;
+                  const isPeak = i === peakIdx;
                   return (
                     <g key={i}>
                       <circle
-                        cx={x}
-                        cy={y}
-                        r={isActive ? 5 : 3}
-                        fill="var(--cms2-primary)"
-                        stroke={isActive ? "white" : "none"}
-                        strokeWidth="2"
-                        onMouseEnter={() => setTooltip({ label: d.label, views: d.views, index: i })}
+                        cx={xAt(i)} cy={yAt(d.views)}
+                        r={isActive ? 6 : isPeak ? 5 : 3.5}
+                        fill={band.color}
+                        stroke={isActive ? "#ffffff" : "var(--cms2-surface)"}
+                        strokeWidth={isActive ? 2.5 : 1.5}
+                        style={{ cursor: "pointer", transition: "r 0.15s ease" }}
+                        onMouseEnter={() => hoverPoint(i)}
                         onMouseLeave={() => setTooltip(null)}
-                        style={{ cursor: "pointer" }}
                       />
-                      {isActive && (
-                        <g>
-                          <rect x={x - 52} y={y - 42} width={104} height={26} rx="4" fill="var(--cms2-surface)" stroke="var(--cms2-border)" />
-                          <text x={x} y={y - 26} fill="var(--cms2-heading)" fontSize="11" fontFamily="monospace" textAnchor="middle" fontWeight="600">
-                            {d.views.toLocaleString("en-IN")} views
-                          </text>
-                          <text x={x} y={y - 12} fill="var(--cms2-text-muted)" fontSize="9" textAnchor="middle">
-                            {formatLabel(d.label, range)}
-                          </text>
-                        </g>
+                      {isPeak && (
+                        <text x={xAt(i)} y={yAt(d.views) - 10} fill={band.color} fontSize="9" textAnchor="middle" fontWeight="700" fontFamily="monospace">
+                          peak
+                        </text>
                       )}
                     </g>
                   );
                 })}
               </svg>
+              {tooltip !== null && series[tooltip.index] && (() => {
+                const d = series[tooltip.index];
+                const band = viewBand(d.views);
+                return (
+                  <div
+                    style={{
+                      position: "absolute",
+                      left: tooltip.x,
+                      top: tooltip.y - 10,
+                      transform: "translate(-50%, -100%)",
+                      pointerEvents: "none",
+                      zIndex: 30,
+                    }}
+                    className="rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)] shadow-lg px-3 py-2 text-xs min-w-[180px]"
+                  >
+                    <p className="font-semibold text-[var(--cms2-heading)] m-0">{fmtDateLabel(d.label)}</p>
+                    <p className="font-mono tabular-nums text-[var(--cms2-text)] m-0 mt-1 text-sm">{d.views.toLocaleString("en-IN")} views</p>
+                    <div className="flex items-center gap-1.5 mt-1.5">
+                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: band.color }} />
+                      <span className="text-[11px] cms2-text-muted">{band.label} band</span>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-3 mt-3 text-xs cms2-text-muted">
+            {/* Legend */}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-3 text-[11px] cms2-text-muted">
+              {VIEW_BANDS.map((b) => (
+                <span key={b.label} className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: b.color }} />
+                  <span>{b.label}</span>
+                </span>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 mt-2 text-xs cms2-text-muted">
               <span>Total: <strong className="cms2-font-mono tabular-nums">{totalViews.toLocaleString("en-IN")}</strong></span>
               <span>Avg / interval: <strong className="cms2-font-mono tabular-nums">{avgViews.toLocaleString("en-IN")}</strong></span>
-              <span>Peak: <strong className="cms2-font-mono tabular-nums text-[var(--cms2-primary)]">{peak?.views?.toLocaleString("en-IN") ?? 0}</strong> at {peakTime}</span>
+              <span>Peak: <strong className="cms2-font-mono tabular-nums text-[var(--cms2-primary)]">{peak?.views?.toLocaleString("en-IN") ?? 0}</strong> at {peak ? fmtShortDate(peak.label, range) : "—"}</span>
             </div>
           </>
         )}
@@ -380,7 +486,7 @@ export function TrafficChart({
 }
 
 /* ------------------------------------------------------------------ */
-/*  PublishingTrend — bar chart with value labels and Y-axis          */
+/*  PublishingTrend — bar chart with value labels, thresholds, tooltips */
 /* ------------------------------------------------------------------ */
 export function PublishingTrend({
   data,
@@ -391,13 +497,36 @@ export function PublishingTrend({
   dailyData: Array<{ label: string; count: number }>;
   lifetimeData: Array<{ label: string; count: number }>;
 }) {
-  const [range, setRange] = useState<"weekly" | "daily" | "lifetime">("weekly");
+  const [range, setRange] = useState<"weekly" | "daily" | "lifetime">("daily");
+  const [tooltip, setTooltip] = useState<{ index: number; x: number; y: number } | null>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
   const rawSeries = range === "daily" ? dailyData : range === "lifetime" ? lifetimeData : data;
   const series = normalizeChartPoints<{ label: string; count: number }>(rawSeries, "count");
   const maxVal = series.length > 0 ? Math.max(1, ...series.map((x) => x.count)) : 1;
   const totalPublished = series.reduce((s, d) => s + d.count, 0);
   const avgPerPeriod = series.length > 0 ? Math.round(totalPublished / series.length) : 0;
   const peak = series.length > 0 ? series.reduce((a, b) => (b.count > a.count ? b : a)) : null;
+  const peakIdx = peak ? series.indexOf(peak) : -1;
+
+  const vbW = 520; const vbH = 300; const plotL = 46; const plotR = 496; const plotB = 252; const plotT = 40;
+  const slot = (plotR - plotL) / Math.max(1, series.length);
+  const barW = Math.max(6, Math.min(34, slot - 4));
+  const xAt = (i: number) => plotL + i * slot + (slot - barW) / 2;
+  const yAt = (v: number) => plotB - Math.max(2, (v / maxVal) * (plotB - plotT));
+  const hAt = (v: number) => Math.max(2, (v / maxVal) * (plotB - plotT));
+
+  const hoverBar = (i: number) => {
+    const svg = svgRef.current; const wrap = wrapRef.current;
+    if (!svg || !wrap) return;
+    const rect = svg.getBoundingClientRect(); const wrect = wrap.getBoundingClientRect();
+    const scale = Math.min(rect.width / vbW, rect.height / vbH);
+    const offX = (rect.width - vbW * scale) / 2;
+    const offY = (rect.height - vbH * scale) / 2;
+    const sx = rect.left - wrect.left + offX + (xAt(i) + barW / 2) * scale;
+    const sy = rect.top - wrect.top + offY + yAt(series[i].count) * scale;
+    setTooltip({ index: i, x: sx, y: sy });
+  };
 
   return (
     <section className="cms2-widget-card">
@@ -411,10 +540,10 @@ export function PublishingTrend({
             <button
               key={r}
               type="button"
-              onClick={() => setRange(r)}
+              onClick={() => { setRange(r); setTooltip(null); }}
               className={`cms2-range-btn ${range === r ? "active" : ""}`}
             >
-              {r === "weekly" ? "7 Days" : r === "daily" ? "Daily" : "Annual"}
+              {r === "weekly" ? "Weekday" : r === "daily" ? "Daily" : "Annual"}
             </button>
           ))}
         </div>
@@ -424,15 +553,15 @@ export function PublishingTrend({
           emptyWidget("No publishing data", "No publishing activity recorded for this range yet.", <BarChart3 size={30} />)
         ) : (
           <>
-            <div className="cms2-chart-wrap relative" role="img" aria-label={`Publishing chart for ${range}`}>
-              <svg width="100%" height="100%" viewBox="0 0 520 300" preserveAspectRatio="none">
+            <div className="cms2-chart-wrap relative" ref={wrapRef} role="img" aria-label={`Publishing chart for ${range}`}>
+              <svg ref={svgRef} width="100%" height="100%" viewBox={`0 0 ${vbW} ${vbH}`} preserveAspectRatio="xMidYMid meet">
                 {/* Y-axis labels */}
-                {[0, Math.round(maxVal / 2), maxVal].forEach !== undefined && [0, Math.round(maxVal / 2), maxVal].map((v, i) => {
-                  const y = 252 - (v / maxVal) * 190;
+                {[0, Math.round(maxVal / 2), maxVal].filter((v, i, a) => a.indexOf(v) === i).map((v, i) => {
+                  const y = plotB - (v / maxVal) * (plotB - plotT);
                   return (
                     <g key={`py-${i}`}>
-                      <line x1={46} x2={56} y1={y} y2={y} stroke="var(--cms2-border)" strokeWidth="1" />
-                      <text x={36} y={y + 4} fill="var(--cms2-text-muted)" fontSize="10" textAnchor="end" fontFamily="monospace">
+                      <line x1={plotL - 10} x2={plotL} y1={y} y2={y} stroke="var(--cms2-border)" strokeWidth="1" />
+                      <text x={plotL - 14} y={y + 4} fill="var(--cms2-text-muted)" fontSize="10" textAnchor="end" fontFamily="monospace">
                         {v}
                       </text>
                     </g>
@@ -440,61 +569,105 @@ export function PublishingTrend({
                 })}
                 {/* X-axis labels */}
                 {series.map((d, i) => {
-                  const x = 44 + i * 46;
+                  const x = xAt(i) + barW / 2;
+                  const short = fmtShortDate(d.label, range);
                   return (
                     <g key={`px-${i}`}>
-                      <line x1={x} x2={x} y1={252} y2={256} stroke="var(--cms2-border)" strokeWidth="1" />
-                      <text x={x} y={270} fill="var(--cms2-text-muted)" fontSize="10" textAnchor="middle" fontFamily="monospace">
-                        {d.label.length > 6 ? d.label.slice(0, 6) : d.label}
+                      <line x1={x} x2={x} y1={plotB} y2={plotB + 4} stroke="var(--cms2-border)" strokeWidth="1" />
+                      <text x={x} y={plotB + 18} fill="var(--cms2-text-muted)" fontSize="9" textAnchor="middle" fontFamily="monospace">
+                        {short}
                       </text>
                     </g>
                   );
                 })}
-                {series.map((d, i) => {
-                  const x = 44 + i * 46;
-                  const barW = 34;
-                  const h = Math.max(6, (d.count / maxVal) * 190);
-                  const y = 252 - h;
+                {/* Gridlines — horizontal aligned to Y values, vertical aligned to categories */}
+                {[0, Math.round(maxVal / 2), maxVal].filter((v, i, a) => a.indexOf(v) === i).map((v, i) => {
+                  const y = plotB - (v / maxVal) * (plotB - plotT);
                   return (
-                    <g key={i} style={{ cursor: "pointer" }}>
+                    <line
+                      key={`grid-y-${i}`}
+                      x1={plotL} x2={plotR} y1={y} y2={y}
+                      stroke="#64748b" strokeOpacity={i === 0 ? 0.45 : 0.22} strokeWidth={i === 0 ? 1.5 : 1}
+                      data-grid="true" data-grid-axis="horizontal"
+                    />
+                  );
+                })}
+                {series.map((d, i) => {
+                  const x = xAt(i) + barW / 2;
+                  return (
+                    <line
+                      key={`grid-x-${i}`}
+                      x1={x} x2={x} y1={plotT} y2={plotB}
+                      stroke="#64748b" strokeOpacity={i === 0 ? 0.45 : 0.22} strokeWidth={i === 0 ? 1.5 : 1}
+                      data-grid="true" data-grid-axis="vertical"
+                    />
+                  );
+                })}
+                {/* Bars */}
+                {series.map((d, i) => {
+                  const band = publishBand(d.count);
+                  const x = xAt(i);
+                  const h = hAt(d.count);
+                  const y = plotB - h;
+                  const isActive = tooltip?.index === i;
+                  return (
+                    <g key={i} style={{ cursor: "pointer" }} onMouseEnter={() => hoverBar(i)} onMouseLeave={() => setTooltip(null)}>
+                      <rect x={x} y={plotT} width={barW} height={plotB - plotT} fill="transparent" />
                       <rect
-                        x={x}
-                        y={y}
-                        width={barW}
-                        height={h}
-                        fill="var(--cms2-primary)"
-                        rx={3}
-                        role="img"
-                        aria-label={`${d.label}: ${d.count} articles`}
+                        x={x} y={y} width={barW} height={h}
+                        fill={band.color} rx={3}
+                        stroke={isActive ? "#ffffff" : "none"} strokeWidth={isActive ? 2 : 0}
+                        opacity={isActive ? 1 : 0.92}
+                        style={{ transition: "opacity 0.15s ease" }}
                       />
-                      <text
-                        x={x + barW / 2}
-                        y={y - 6}
-                        fill="var(--cms2-heading)"
-                        fontSize="10"
-                        fontFamily="monospace"
-                        textAnchor="middle"
-                        fontWeight="700"
-                      >
+                      <text x={x + barW / 2} y={y - 6} fill="var(--cms2-heading)" fontSize="10" fontFamily="monospace" textAnchor="middle" fontWeight="700">
                         {d.count}
                       </text>
+                      {isActive && (
+                        <rect x={x - 1} y={plotT} width={barW + 2} height={plotB - plotT} fill={band.bg} rx={3} pointerEvents="none" />
+                      )}
                     </g>
                   );
                 })}
               </svg>
+              {tooltip !== null && series[tooltip.index] && (() => {
+                const d = series[tooltip.index];
+                const band = publishBand(d.count);
+                return (
+                  <div
+                    style={{
+                      position: "absolute",
+                      left: tooltip.x,
+                      top: tooltip.y - 10,
+                      transform: "translate(-50%, -100%)",
+                      pointerEvents: "none",
+                      zIndex: 30,
+                    }}
+                    className="rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)] shadow-lg px-3 py-2 text-xs min-w-[170px]"
+                  >
+                    <p className="font-semibold text-[var(--cms2-heading)] m-0">{fmtDateLabel(d.label)}</p>
+                    <p className="font-mono tabular-nums text-[var(--cms2-text)] m-0 mt-1 text-sm">{d.count} article{d.count === 1 ? "" : "s"}</p>
+                    <div className="flex items-center gap-1.5 mt-1.5">
+                      <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: band.color }} />
+                      <span className="text-[11px] cms2-text-muted">{band.label} band</span>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-3 mt-3 text-xs cms2-text-muted">
-              <span>Total published: <strong className="cms2-font-mono tabular-nums">{totalPublished}</strong></span>
-              <span>Avg / period: <strong className="cms2-font-mono tabular-nums">{avgPerPeriod}</strong></span>
-              <span>Peak: <strong className="cms2-font-mono tabular-nums text-[var(--cms2-primary)]">{peak?.count ?? 0}</strong> on {peak?.label ?? "—"}</span>
-            </div>
-            <div className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-[11px] cms2-text-muted">
-              {series.map((d) => (
-                <span key={d.label} className="flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full shrink-0" style={{ background: "var(--cms2-primary)" }} />
-                  {d.label}
+            {/* Legend */}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-3 text-[11px] cms2-text-muted">
+              {PUBLISH_BANDS.map((b) => (
+                <span key={b.label} className="flex items-center gap-1.5">
+                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: b.color }} />
+                  <span>{b.label}</span>
                 </span>
               ))}
+            </div>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-3 text-xs cms2-text-muted">
+              <span>Total published: <strong className="cms2-font-mono tabular-nums">{totalPublished}</strong></span>
+              <span>Avg / period: <strong className="cms2-font-mono tabular-nums">{avgPerPeriod}</strong></span>
+              <span>Peak: <strong className="cms2-font-mono tabular-nums text-[var(--cms2-primary)]">{peak?.count ?? 0}</strong> on {peak ? fmtDateLabel(peak.label) : "—"}</span>
             </div>
           </>
         )}
@@ -504,7 +677,7 @@ export function PublishingTrend({
 }
 
 /* ------------------------------------------------------------------ */
-/*  DailyPublishingComparison — Today vs Yesterday + 7/30-day trends    */
+/*  DailyPublishingComparison — Today vs Yesterday + 7/30-day trends     */
 /* ------------------------------------------------------------------ */
 export function DailyPublishingComparison({
   dailyData,
@@ -1455,6 +1628,7 @@ export function QuickActions({
   onAnalytics,
   onReports,
   onSeoSitemap,
+  analyticsEnabled = true,
 }: {
   onCreateArticle: () => void;
   onCreateStory: () => void;
@@ -1466,6 +1640,7 @@ export function QuickActions({
   onAnalytics: () => void;
   onReports: () => void;
   onSeoSitemap: () => void;
+  analyticsEnabled?: boolean;
 }) {
   const actions = [
     { label: "Create Article", icon: <Plus size={13} />, onClick: onCreateArticle, variant: "primary" },
@@ -1479,6 +1654,7 @@ export function QuickActions({
     { label: "Reports", icon: <FileText size={13} />, onClick: onReports },
     { label: "SEO / Sitemap", icon: <Rss size={13} />, onClick: onSeoSitemap },
   ];
+  const visibleActions = analyticsEnabled ? actions : actions.filter((a) => a.label !== "Analytics");
 
   return (
     <section className="cms2-widget-card overflow-hidden">
@@ -1490,7 +1666,7 @@ export function QuickActions({
       </div>
       <div className="cms2-widget-body p-3">
         <div className="flex flex-wrap gap-2">
-          {actions.map((a) => (
+          {visibleActions.map((a) => (
             <button
               key={a.label}
               type="button"
@@ -1717,7 +1893,7 @@ export function ViewReconciliationWidget({ token }: { token: string }) {
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch("/api/admin/analytics/reconciliation-views", {
+        const res = await fetch("/api/admin/analytics-reconciliation", {
           headers: { Authorization: `Bearer ${token}` },
         });
         const json = (await res.json().catch(() => null)) as any;
@@ -1736,9 +1912,14 @@ export function ViewReconciliationWidget({ token }: { token: string }) {
     };
   }, [token]);
 
+  const totalArticleViews = Number(state.data?.totalArticleViews || 0);
+  const totalRollupViews = Number(state.data?.totalRollupViews || 0);
+  const difference = totalArticleViews - totalRollupViews;
+  const isReconciled = difference === 0;
+
   const reconcileStatus = (r: any) => {
     if (r.error) return { label: "Error", color: "text-[var(--cms2-danger)]", bg: "bg-[var(--cms2-danger-soft)]" };
-    if (r.reconciled) return { label: "Reconciled", color: "text-[var(--cms2-success)]", bg: "bg-[var(--cms2-success-soft)]" };
+    if (isReconciled) return { label: "Reconciled", color: "text-[var(--cms2-success)]", bg: "bg-[var(--cms2-success-soft)]" };
     return { label: "Discrepancy", color: "text-[var(--cms2-warning)]", bg: "bg-[var(--cms2-warning-soft)]" };
   };
 
@@ -1783,8 +1964,8 @@ export function ViewReconciliationWidget({ token }: { token: string }) {
               </div>
               <div className="rounded-xl border border-[var(--admin-border)] bg-[var(--cms2-surface-soft)] px-3.5 py-3">
                 <p className="text-[10px] font-bold uppercase tracking-wider cms2-text-muted">Difference</p>
-                <p className={`cms2-font-mono text-lg font-bold tabular-nums mt-1 ${state.data.reconciled ? "text-[var(--cms2-success)]" : "text-[var(--cms2-warning)]"}`}>
-                  {state.data.reconciled ? "0" : (state.data.difference || 0).toLocaleString("en-IN")}
+                <p className={`cms2-font-mono text-lg font-bold tabular-nums mt-1 ${isReconciled ? "text-[var(--cms2-success)]" : "text-[var(--cms2-warning)]"}`}>
+                  {difference.toLocaleString("en-IN")}
                 </p>
               </div>
               <div className="rounded-xl border border-[var(--admin-border)] bg-[var(--cms2-surface-soft)] px-3.5 py-3">
@@ -1823,7 +2004,7 @@ export function ViewReconciliationWidget({ token }: { token: string }) {
               </div>
             )}
 
-            {state.status === "ready" && state.data.reconciled && state.data.articleDiscrepancies.length === 0 && (
+            {state.status === "ready" && isReconciled && (!state.data.articleDiscrepancies || state.data.articleDiscrepancies.length === 0) && (
               <p className="text-[11px] cms2-text-success">
                 Public view counters and daily rollups are in agreement. No reconciliation needed.
               </p>
