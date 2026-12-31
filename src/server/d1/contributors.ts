@@ -2,6 +2,7 @@
 // Mounted on /api/admin/contributors/* by production.ts and testWorker.ts.
 import { D1Database } from "./types";
 import { verifyToken } from "./auth";
+import { shortTtlCache } from "./app";
 
 const STAFF_ROLES = new Set(["superadmin", "admin", "editor"]);
 
@@ -44,6 +45,9 @@ export async function handleContributorsApi(db: D1Database, req: Request, url: U
   if (seg3 === "overview" && !id) {
     if (req.method !== "GET") return json({ error: "method not allowed" }, 405);
 
+    const cachedOverview = shortTtlCache.get("contributors-overview");
+    if (cachedOverview && cachedOverview.expires > Date.now()) return json(cachedOverview.value);
+
     const now = new Date();
     const sevenDaysAgo = new Date(now.getTime() - 7 * 86400000).toISOString().slice(0, 10);
     const thirtyDaysAgo = new Date(now.getTime() - 30 * 86400000).toISOString().slice(0, 10);
@@ -78,7 +82,7 @@ export async function handleContributorsApi(db: D1Database, req: Request, url: U
     // Completed assignments
     const completedAssignments = await db.prepare("SELECT COUNT(*) AS c FROM editorial_assignments WHERE status = 'completed'").first<{ c: number }>();
 
-    return json({
+    const overviewData = {
       overview: {
         totalContributors: totalContributors?.c ?? 0,
         activeContributors: activeContributors?.c ?? 0,
@@ -94,7 +98,9 @@ export async function handleContributorsApi(db: D1Database, req: Request, url: U
         completedAssignments: completedAssignments?.c ?? 0,
         viewTrackingNote: "viewsReceived* uses analytics_daily_rollups; null means no rollup data (UNKNOWN), not zero.",
       },
-    });
+    };
+    shortTtlCache.set("contributors-overview", { expires: Date.now() + 30_000, value: overviewData });
+    return json(overviewData);
   }
 
   // GET /api/admin/contributors/leaderboard

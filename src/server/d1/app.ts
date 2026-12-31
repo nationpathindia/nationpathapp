@@ -203,7 +203,7 @@ async function handleAnalyticsEventsPost(req: Request, db: D1Database, repo: Ana
 }
 
 type CacheEntry = { expires: number; value: any };
-const shortTtlCache = new Map<string, CacheEntry>();
+export const shortTtlCache = new Map<string, CacheEntry>();
 const SHORT_TTL_MS = 30_000;
 
 async function cached<T>(key: string, loader: () => Promise<T>, ttlMs = SHORT_TTL_MS): Promise<T> {
@@ -1022,6 +1022,9 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
     if (sub === "dashboard") {
       if (!await requireAdmin(db, getAdminToken(req, url), adminExpected, sessionSecret)) return json({ error: "forbidden" }, 403);
 
+      const cachedDash = shortTtlCache.get("dashboard-full");
+      if (cachedDash && cachedDash.expires > Date.now()) return json(cachedDash.value);
+
       const one = async (sql: string, args: any[] = []): Promise<any> => (await db.prepare(sql).bind(...args).first()) ?? {};
       const all = async (sql: string, args: any[] = []): Promise<any[]> => (await db.prepare(sql).bind(...args).all())?.results ?? [];
       // IST calendar boundaries (articles store UTC ISO timestamps)
@@ -1215,7 +1218,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
         ayanamsa: "Lahiri Chitrapaksha (Sidereal)",
       };
 
-      return json({
+      const dashboardData = {
         success: true,
         stats: {
           totalArticles,
@@ -1259,13 +1262,17 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
         poll,
         astro,
         system,
-      });
+      };
+      shortTtlCache.set("dashboard-full", { expires: Date.now() + 30_000, value: dashboardData });
+      return json(dashboardData);
     }
     // /api/admin/overview - full AdminOverview (taxonomy, articles, polls, users,
     // subscriptions, ads, advertisers, stories, live events, feeds, media, etc.)
     // assembled from D1 with snake_case -> camelCase mapping. No silent fallback.
     if (sub === "overview") {
       if (!await requireAdmin(db, getAdminToken(req, url), adminExpected, sessionSecret)) return json({ error: "forbidden" }, 403);
+      const cachedOverview = shortTtlCache.get("overview-full");
+      if (cachedOverview && cachedOverview.expires > Date.now()) return json(cachedOverview.value);
       const all = async (sql: string, args: any[] = []): Promise<any[]> =>
         (await db.prepare(sql).bind(...args).all())?.results ?? [];
       const camel = (k: string) => k.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
@@ -1390,7 +1397,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
         breakingCount: 0,
       }));
 
-      return json({
+      const overviewData = {
         articles,
         totalArticlesCount: artRows.length,
         categoryCounts,
@@ -1435,7 +1442,9 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
           },
           astro: null,
         },
-      });
+      };
+      shortTtlCache.set("overview-full", { expires: Date.now() + 30_000, value: overviewData });
+      return json(overviewData);
     }
     async function fetchEditorialCountsD1() {
       try {
