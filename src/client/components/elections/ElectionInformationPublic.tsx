@@ -249,7 +249,7 @@ export function ElectionInformationPublic() {
         {/* Election Cards */}
         <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {filteredElections.map((election) => {
-            const statusConfig = STATUS_CONFIG[election.status];
+            const statusConfig = STATUS_CONFIG[election.status] ?? { icon: null, color: "text-slate-500", bg: "bg-slate-50", label: election.status ?? "Unknown" };
             return (
               <motion.div
                 key={election.id}
@@ -277,7 +277,7 @@ export function ElectionInformationPublic() {
                   <span
                     className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase shrink-0 ${statusConfig.bg} ${statusConfig.color} border ${statusConfig.bg.replace("bg-", "border-").replace("50", "200")}`}
                   >
-                    {statusConfig.icon}
+{statusConfig?.icon}
                     {statusConfig.label}
                   </span>
                 </div>
@@ -349,7 +349,7 @@ export function ElectionInformationPublic() {
   }
 
   // Detail view for selected election
-  const statusConfig = STATUS_CONFIG[selectedElection.status];
+  const statusConfig = STATUS_CONFIG[selectedElection.status] ?? { icon: null, color: "text-slate-500", bg: "bg-slate-50", label: selectedElection.status ?? "Unknown" };
 
   return (
     <motion.div
@@ -376,7 +376,7 @@ export function ElectionInformationPublic() {
           <h1 className="news-display">{selectedElection.name}</h1>
         </div>
         <span className={`px-3 py-1.5 rounded-full text-xs font-bold uppercase shrink-0 ${statusConfig.bg} ${statusConfig.color} border ${statusConfig.bg.replace("bg-", "border-").replace("50", "200")} flex items-center gap-1`}>
-          {statusConfig.icon}
+          {statusConfig?.icon}
           {statusConfig.label}
         </span>
       </div>

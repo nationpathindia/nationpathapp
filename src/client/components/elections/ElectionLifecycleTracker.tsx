@@ -796,7 +796,7 @@ function ElectionPhaseDetail({
                 const isCompleted = completedPhases.includes(phase);
                 const isUpcoming = upcomingPhases.includes(phase);
                 const phaseStatus = getPhaseStatus(phase, now);
-                const statusConfig = STATUS_CONFIG[phaseStatus];
+                const statusConfig = STATUS_CONFIG[phaseStatus] ?? { icon: null, color: "text-slate-400", bgColor: "bg-slate-700", label: phaseStatus ?? "Unknown" };
 
                 return (
                   <motion.div
@@ -812,7 +812,7 @@ function ElectionPhaseDetail({
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-3">
                         <h5 className="font-semibold text-slate-100">{phase.phaseName}</h5>
-                        <statusConfig.icon className="w-4 h-4" style={{ color: statusConfig.color }} />
+                        {statusConfig?.icon && <statusConfig.icon className="w-4 h-4" style={{ color: statusConfig.color }} />}
                         <span className={`px-2 py-0.5 rounded text-xs font-medium ${isCurrent ? "bg-green-500/20 text-green-400 animate-pulse" : isCompleted ? "bg-blue-500/20 text-blue-400" : "bg-slate-700 text-slate-400"}`}>
                           {statusConfig.label}
                         </span>

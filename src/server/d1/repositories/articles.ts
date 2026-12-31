@@ -1,4 +1,4 @@
-import { D1Repository } from "../repository";
+﻿import { D1Repository } from "../repository";
 import { toSqliteTimestamp, toJsonText } from "../convert";
 import { calculateReadingTime } from "../../../shared/utils/readingTime";
 import { resolveAuthorRef } from "../authors";
@@ -13,6 +13,52 @@ const COLS = ["id","legacy_mongo_id","title","slug","content","excerpt","categor
 // (content, source_payload) to reduce rows read per query. Per POSTGREST
 // guardrails Rule 1: heavy fields belong to article detail, never lists.
 const LIST_COLS = COLS.filter(c => c !== "content" && c !== "source_payload");
+
+// Lean projection for server-rendered/prerendered HTML. It still excludes
+// content/faq_items/background and all other body-only fields, but includes
+// the metadata needed by homepage/category cards and route SEO.
+const PRENDER_LIST_COLS = [
+  "id",
+  "legacy_mongo_id",
+  "title",
+  "slug",
+  "excerpt",
+  "short_brief",
+  "category_id",
+  "subcategory_id",
+  "author_id",
+  "author_name",
+  "primary_image",
+  "primary_image_alt",
+  "images",
+  "video_url",
+  "image_credit",
+  "breaking",
+  "flash",
+  "featured",
+  "is_editorial",
+  "is_astrology",
+  "is_deleted",
+  "is_editors_pick",
+  "homepage_priority",
+  "breaking_priority",
+  "status",
+  "published_at",
+  "scheduled_at",
+  "views",
+  "reading_time",
+  "language",
+  "no_index",
+  "meta_title",
+  "meta_description",
+  "canonical_url",
+  "created_at",
+  "updated_at",
+  "tags",
+  "seo_keywords",
+  "available_languages",
+  "translations",
+].join(",");
 
 export class ArticlesRepository extends D1Repository {
   /**
@@ -33,6 +79,52 @@ export class ArticlesRepository extends D1Repository {
   async listPublished(limit = 50): Promise<any[]> {
     return this.all(`SELECT ${LIST_COLS.join(",")} FROM articles WHERE status IN ('approved','published') AND COALESCE(is_deleted,0) != 1 ORDER BY COALESCE(REPLACE(published_at, '\"', ''), REPLACE(created_at, '\"', '')) DESC LIMIT ?`, [limit]);
   }
+  /**
+   * D1-first prerender read: public approved/published articles with bounded
+   * columns, embedded taxonomy via joins, and scheduled/deleted/no-index
+   * exclusions. Never returns content or source_payload. The caller maps rows
+   * with the shared mapper; D1 API visibility rules are mirrored here.
+   */
+  async listForPrerender(limit = 60, categoryId?: string, subcategoryId?: string): Promise<any[]> {
+    const now = new Date().toISOString();
+    const where = [
+      "a.status IN ('approved','published')",
+      "COALESCE(a.is_deleted, 0) != 1",
+      "COALESCE(a.no_index, 0) = 0",
+      "(a.scheduled_at IS NULL OR REPLACE(a.scheduled_at, '\"', '') = '' OR REPLACE(a.scheduled_at, '\"', '') <= ?)",
+      "(a.published_at IS NULL OR REPLACE(a.published_at, '\"', '') = '' OR REPLACE(a.published_at, '\"', '') <= ?)",
+    ];
+    const params: string[] = [now, now];
+    if (categoryId) {
+      where.push("a.category_id = ?");
+      params.push(categoryId);
+    }
+    if (subcategoryId) {
+      where.push("a.subcategory_id = ?");
+      params.push(subcategoryId);
+    }
+    const sql = `SELECT ${PRENDER_LIST_COLS},
+        c.slug AS category_slug,
+        c.name AS category_name,
+        c.color AS category_color,
+        c.description AS category_description,
+        c.seo_title AS category_seo_title,
+        c.seo_description AS category_seo_description,
+        s.slug AS subcategory_slug,
+        s.name AS subcategory_name,
+        s.description AS subcategory_description,
+        s.seo_title AS subcategory_seo_title,
+        s.seo_description AS subcategory_seo_description
+      FROM articles a
+      LEFT JOIN categories c ON c.id = a.category_id
+      LEFT JOIN subcategories s ON s.id = a.subcategory_id
+      WHERE ${where.join(" AND ")}
+      ORDER BY COALESCE(NULLIF(REPLACE(a.published_at, '"', ''), ''), NULLIF(REPLACE(a.created_at, '"', ''), '')) DESC
+      LIMIT ?`;
+    params.push(String(limit));
+    return this.all<any>(sql, params);
+  }
+
   async getBySlug(slug: string): Promise<any | null> {
     return this.first("SELECT * FROM articles WHERE slug=?", [slug]);
   }

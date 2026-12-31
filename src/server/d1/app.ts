@@ -1,4 +1,4 @@
-// D1 application layer for the isolated Test Worker.
+﻿// D1 application layer for the isolated Test Worker.
 // Uses the verified D1 repositories and the production scheduled-publishing logic.
 // Supabase remains the production default; this module is only mounted in the
 // disposable Test Worker. No silent fallback: a D1 error is returned as-is.
@@ -652,12 +652,12 @@ export async function handleArticlesApi(db: D1Database, req: Request, url: URL, 
       await auditEvent(db, actor, "article.delete", "article", id, `Soft-deleted article: ${String((existing as any)?.title ?? id)}.`);
       return json({ deleted: id, changes: updated ? 1 : 0, soft: true });
     }
-    // POST /api/admin/articles/:id/views — tracked view increment
+    // POST /api/admin/articles/:id/views â€” tracked view increment
     if (req.method === "POST" && parts[4] === "views") {
       const views = await repo.incrementViews(id);
       return json({ id, views });
     }
-    // POST /api/admin/articles/:id/workflow/:action — publish/unpublish/archive/schedule
+    // POST /api/admin/articles/:id/workflow/:action â€” publish/unpublish/archive/schedule
     if (req.method === "POST" && parts[4] === "workflow") {
       const action = parts[5];
       const now = toSqliteTimestamp(new Date());
@@ -833,7 +833,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
   }
   if (kind === "elections") {
     const repo = new ElectionsRepository(db as any);
-    // /api/elections/pinned?codes=UP-77,UP-36 — watchlist rows by constituency
+    // /api/elections/pinned?codes=UP-77,UP-36 â€” watchlist rows by constituency
     // code across all elections, each tagged with its election slug.
     if (parts[2] === "pinned" && req.method === "GET") {
       const codes = Array.from(
@@ -863,7 +863,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
           alliance: (rest.alliance ? String(rest.alliance) : "Others") as "NDA" | "INDIA" | "Others",
           votes: Number(rest.votes || 0),
           voteSharePct: Number(rest.vote_share_pct || 0),
-          runnerUpName: String(rest.runner_up_name || "—"),
+          runnerUpName: String(rest.runner_up_name || "â€”"),
           runnerUpParty: String(rest.runner_up_party || "OTH"),
           margin: Number(rest.margin || 0),
           resultStatus: (rest.result_status ? String(rest.result_status) : "won") as "won" | "leading" | "trailing",
@@ -951,7 +951,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
   }
   if (kind === "analytics") {
     const repo = new AnalyticsRepository(db as any);
-    // POST /api/analytics/events — live D1-only event ingestion (pageviews, etc.)
+    // POST /api/analytics/events â€” live D1-only event ingestion (pageviews, etc.)
     if (req.method === "POST" && parts[2] === "events") {
       return await handleAnalyticsEventsPost(req, db, repo, sessionSecret);
     }
@@ -1032,7 +1032,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       const istStartIso = istStart.toISOString();
       const istEndIso = istEnd.toISOString();
 
-      // Counts — one articles scan plus scalar subqueries for the small side tables.
+      // Counts â€” one articles scan plus scalar subqueries for the small side tables.
       const counts = await one(
         "SELECT " +
           "COUNT(*) AS totalArticles, " +
@@ -1163,7 +1163,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       const publishingTrend = weekdayNames.map((label, idx) => ({ label, count: byWeekday.get(idx) ?? 0 }));
       const categoryPerformance = [...catPerf.values()].sort((a, b) => b.views - a.views).slice(0, 10);
 
-      // Views analytics rollups — daily_total only, normalized to IST dates.
+      // Views analytics rollups â€” daily_total only, normalized to IST dates.
       // stat_date stores an IST-midnight UTC timestamp (quoted); convert to the
       // IST calendar date so labels match the IST last-N-days windows.
       const rollupRows = await all(
@@ -1176,7 +1176,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       const rollup90 = lastNDays(90).map((d) => ({ label: d.label, views: rollupByDate.get(d.label) ?? 0 }));
       const dailyViews = lastNDays(30).map((d) => ({ label: d.label, views: rollupByDate.get(d.label) ?? 0 }));
 
-      // Activity feed from audit logs — clean surrounding quotes from
+      // Activity feed from audit logs â€” clean surrounding quotes from
       // created_at so ORDER BY sorts correctly and timestamps parse reliably.
       const auditRows = await all("SELECT id, actor_name, action, summary, created_at FROM audit_logs ORDER BY REPLACE(created_at, '\"', '') DESC LIMIT 20");
       const activity = (auditRows as any[]).map((r) => ({
@@ -1591,7 +1591,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       const articleCount = lifetimeRow?.articleCount ?? 0;
       const approvedCount = lifetimeRow?.approvedCount ?? 0;
 
-      // ---- Tracked rollups (daily) — daily_total only, normalized to IST dates ----
+      // ---- Tracked rollups (daily) â€” daily_total only, normalized to IST dates ----
       const since = isLifetime ? null : new Date(Date.now() - days * 86400000 + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
       const rollupSince = isLifetime ? null : new Date(Date.now() - days * 86400000 + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
       let rollupRows: { stat_day: string; views: number }[] = [];
@@ -1945,7 +1945,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
         if (!body) return bad("invalid body");
         // Handle media upload. R2 (nationpath-media) is the required production
         // storage backend for uploaded images. D1 stores metadata and object
-        // references only — never image bytes.
+        // references only â€” never image bytes.
         if (body.dataUrl && typeof body.dataUrl === "string") {
           const publicBase = "https://media.nationpathindia.com";
           const mimeMatch = body.dataUrl.match(/^data:(image\/[a-z0-9+.-]+);/i);
@@ -2390,7 +2390,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       }
       return json({ error: "method not allowed" }, 405);
     }
-    // /api/admin/reports/export/:dataset — CSV/JSON exports for reports (admin+).
+    // /api/admin/reports/export/:dataset â€” CSV/JSON exports for reports (admin+).
     if (sub === "reports" && parts[3] === "export") {
       if (!await requireAdmin(db, getAdminToken(req, url), adminExpected, sessionSecret)) return json({ error: "forbidden" }, 403);
       const dataset = parts[4] ?? "";
@@ -2641,7 +2641,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       magazines,
     });
   }
-  // /api/news/articles (list/search) — D1 test worker
+  // /api/news/articles (list/search) â€” D1 test worker
   if (kind === "news" && parts[2] === "articles" && !parts[3]) {
     const q = (url.searchParams.get("q") || "").trim().toLowerCase();
     const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
@@ -2711,7 +2711,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
     const total = totalResult?.c ?? articles.length;
     return json({ articles, total, count: articles.length, totalPages: Math.max(1, Math.ceil(total / limit)), hasMore: page < Math.max(1, Math.ceil(total / limit)) });
   }
-  // /api/news/articles/:id/comments — list + submit comments (D1 test worker)
+  // /api/news/articles/:id/comments â€” list + submit comments (D1 test worker)
   if (kind === "news" && parts[2] === "articles" && parts[3] && parts[4] === "comments") {
     const articleId = parts[3];
     const commentRepo = new ArticleCommentsRepository(db as any);
@@ -2753,7 +2753,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       }
     return json({ error: "method not allowed" }, 405);
   }
-  // /api/news/articles/:slug — public article detail by slug (D1 test worker)
+  // /api/news/articles/:slug â€” public article detail by slug (D1 test worker)
   if (kind === "news" && parts[2] === "articles" && parts[3]) {
     const slug = decodeURIComponent(parts[3]);
     const repo = new ArticlesRepository(db as any);
@@ -2812,7 +2812,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
     return json({ article: o, views });
   }
 
-  // /api/news/authors — public author listing (D1 test worker)
+  // /api/news/authors â€” public author listing (D1 test worker)
   if (kind === "news" && parts[2] === "authors" && !parts[3]) {
     const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
     const limit = Math.min(60, Math.max(1, Number(url.searchParams.get("limit")) || 20));
@@ -2831,7 +2831,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
     return json({ authors, total, count: authors.length, page, limit });
   }
 
-  // /api/news/authors/:slug — public author profile + published articles (D1 test worker)
+  // /api/news/authors/:slug â€” public author profile + published articles (D1 test worker)
   if (kind === "news" && parts[2] === "authors" && parts[3]) {
     const slug = decodeURIComponent(parts[3]);
     const author = await db.prepare(
