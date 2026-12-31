@@ -352,7 +352,7 @@ export function ElectionPosterGallery({
           const q = searchQuery.toLowerCase();
           return p.title.toLowerCase().includes(q) ||
             p.description.toLowerCase().includes(q) ||
-            p.tags.some(t => t.toLowerCase().includes(q)) ||
+            (Array.isArray(p.tags) ? p.tags : []).some(t => t.toLowerCase().includes(q)) ||
             p.electionName.toLowerCase().includes(q);
         }
         return true;
@@ -669,7 +669,7 @@ function PosterCard({
         <h4 className="font-semibold text-slate-100 line-clamp-1">{poster.title}</h4>
         <p className="text-sm text-slate-400 line-clamp-2">{poster.description}</p>
         <div className="flex flex-wrap gap-1">
-          {(poster.tags || []).slice(0, 4).map(tag => (
+          {(Array.isArray(poster.tags) ? poster.tags : []).slice(0, 4).map(tag => (
             <span key={tag} className="px-2 py-0.5 bg-slate-700 rounded text-xs text-slate-300">#{tag}</span>
           ))}
         </div>
@@ -732,7 +732,7 @@ function PosterListItem({
           <h4 className="font-semibold text-slate-100 truncate">{poster.title}</h4>
           <p className="text-sm text-slate-400 line-clamp-1 mt-1">{poster.description}</p>
           <div className="flex flex-wrap gap-1 mt-2">
-            {(poster.tags || []).slice(0, 3).map(tag => (
+            {(Array.isArray(poster.tags) ? poster.tags : []).slice(0, 3).map(tag => (
               <span key={tag} className="px-2 py-0.5 bg-slate-700 rounded text-xs text-slate-300">#{tag}</span>
             ))}
           </div>
@@ -814,7 +814,7 @@ function PosterMasonryItem({
       <div className="p-4 space-y-2">
         <p className="text-sm text-slate-400 line-clamp-2">{poster.description}</p>
         <div className="flex flex-wrap gap-1">
-          {(poster.tags || []).slice(0, 4).map(tag => (
+          {(Array.isArray(poster.tags) ? poster.tags : []).slice(0, 4).map(tag => (
             <span key={tag} className="px-2 py-0.5 bg-slate-700 rounded text-xs text-slate-300">#{tag}</span>
           ))}
         </div>
@@ -901,7 +901,7 @@ function PosterModal({
             </div>
 
             <div className="flex flex-wrap gap-1">
-              {(poster.tags || []).map(tag => (
+              {(Array.isArray(poster.tags) ? poster.tags : []).map(tag => (
                 <span key={tag} className="px-2 py-1 bg-slate-700 rounded text-sm text-slate-300">#{tag}</span>
               ))}
             </div>

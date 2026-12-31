@@ -103,7 +103,7 @@ export function RagKnowledgeDeskModule({
       return (
         doc.title.toLowerCase().includes(query) ||
         (doc.sourceUrl?.toLowerCase().includes(query) ?? false) ||
-        doc.tags.some((tag) => tag.toLowerCase().includes(query))
+        (Array.isArray(doc.tags) ? doc.tags : []).some((tag) => tag.toLowerCase().includes(query))
       );
     });
   }, [documents, filterText, statusFilter, categoryFilter]);
