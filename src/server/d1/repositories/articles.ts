@@ -1,4 +1,4 @@
-﻿import { D1Repository } from "../repository";
+import { D1Repository } from "../repository";
 import { toSqliteTimestamp, toJsonText } from "../convert";
 import { calculateReadingTime } from "../../../shared/utils/readingTime";
 import { resolveAuthorRef } from "../authors";
@@ -85,15 +85,28 @@ export class ArticlesRepository extends D1Repository {
    * exclusions. Never returns content or source_payload. The caller maps rows
    * with the shared mapper; D1 API visibility rules are mirrored here.
    */
+  private articleColumnsCached: Set<string> | null = null;
+  private async articleColumns(): Promise<Set<string>> {
+    if (this.articleColumnsCached) return this.articleColumnsCached;
+    try {
+      const rows = await this.all<{ name: string }>("PRAGMA table_info(articles)");
+      this.articleColumnsCached = new Set(rows.map((r) => r.name));
+    } catch {
+      this.articleColumnsCached = new Set();
+    }
+    return this.articleColumnsCached;
+  }
+
   async listForPrerender(limit = 60, categoryId?: string, subcategoryId?: string): Promise<any[]> {
+    const _cols = await this.articleColumns();
     const now = new Date().toISOString();
     const where = [
       "a.status IN ('approved','published')",
       "COALESCE(a.is_deleted, 0) != 1",
-      "COALESCE(a.no_index, 0) = 0",
-      "(a.scheduled_at IS NULL OR REPLACE(a.scheduled_at, '\"', '') = '' OR REPLACE(a.scheduled_at, '\"', '') <= ?)",
-      "(a.published_at IS NULL OR REPLACE(a.published_at, '\"', '') = '' OR REPLACE(a.published_at, '\"', '') <= ?)",
     ];
+    if (_cols.size === 0 || _cols.has("no_index")) where.push("COALESCE(a.no_index, 0) = 0");
+    where.push("(a.scheduled_at IS NULL OR REPLACE(a.scheduled_at, '\"', '') = '' OR REPLACE(a.scheduled_at, '\"', '') <= ?)");
+    where.push("(a.published_at IS NULL OR REPLACE(a.published_at, '\"', '') = '' OR REPLACE(a.published_at, '\"', '') <= ?)");
     const params: string[] = [now, now];
     if (categoryId) {
       where.push("a.category_id = ?");
@@ -103,7 +116,8 @@ export class ArticlesRepository extends D1Repository {
       where.push("a.subcategory_id = ?");
       params.push(subcategoryId);
     }
-    const sql = `SELECT ${PRENDER_LIST_COLS},
+    const _selectCols = PRENDER_LIST_COLS.split(",").map((c: string) => c.trim()).filter((c: string) => _cols.size === 0 || _cols.has(c)).join(",");
+    const sql = `SELECT ${_selectCols},
         c.slug AS category_slug,
         c.name AS category_name,
         c.color AS category_color,
