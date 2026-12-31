@@ -90,34 +90,43 @@ export async function handleTeamApi(db: D1Database, req: Request, url: URL, path
        ${where} ORDER BY u.created_at DESC LIMIT ? OFFSET ?`
     ).bind(...params, String(pageSize), String(offset)).all<any>();
 
-    // Enrich with editorial stats
+    // Enrich with editorial stats using aggregate SQL (no full-table scans into memory)
     const userIds = (rows.results ?? []).map((r: any) => r.id);
+    const userNames = (rows.results ?? []).map((r: any) => String(r.name || ""));
     const articleCounts = new Map<string, number>();
     const assignmentCounts = new Map<string, number>();
     const completedCounts = new Map<string, number>();
 
     if (userIds.length > 0) {
-      // Articles by author_name (best-effort, no FK)
-      const articleRows = await db.prepare(
-        `SELECT author_name, COUNT(*) AS c FROM articles WHERE COALESCE(is_deleted,0) != 1 AND author_name IS NOT NULL GROUP BY author_name`
-      ).all<any>();
-      for (const r of articleRows.results ?? []) {
-        articleCounts.set(r.author_name, r.c);
+      // Articles by author_name for the current page only
+      if (userNames.length > 0) {
+        const placeholders = userNames.map(() => "?").join(",");
+        const articleRows = await db.prepare(
+          `SELECT author_name, COUNT(*) AS c FROM articles
+           WHERE COALESCE(is_deleted,0) != 1 AND author_name IN (${placeholders})
+           GROUP BY author_name`
+        ).bind(...userNames).all<any>();
+        for (const r of articleRows.results ?? []) {
+          articleCounts.set(r.author_name, r.c);
+        }
       }
 
-      // Assignments by reporter_id and editor_id
+      // Assignments by reporter_id and editor_id for the current page only
+      const idPlaceholders = userIds.map(() => "?").join(",");
       const assignRows = await db.prepare(
-        `SELECT reporter_id, editor_id, status FROM editorial_assignments`
-      ).all<any>();
+        `SELECT user_id, COUNT(*) AS total,
+                SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END) AS completed
+         FROM (
+           SELECT reporter_id AS user_id, status FROM editorial_assignments WHERE reporter_id IN (${idPlaceholders})
+           UNION ALL
+           SELECT editor_id AS user_id, status FROM editorial_assignments
+           WHERE editor_id IN (${idPlaceholders}) AND editor_id != reporter_id
+         )
+         GROUP BY user_id`
+      ).bind(...userIds, ...userIds).all<any>();
       for (const r of assignRows.results ?? []) {
-        if (r.reporter_id) {
-          assignmentCounts.set(r.reporter_id, (assignmentCounts.get(r.reporter_id) || 0) + 1);
-          if (r.status === "completed") completedCounts.set(r.reporter_id, (completedCounts.get(r.reporter_id) || 0) + 1);
-        }
-        if (r.editor_id && r.editor_id !== r.reporter_id) {
-          assignmentCounts.set(r.editor_id, (assignmentCounts.get(r.editor_id) || 0) + 1);
-          if (r.status === "completed") completedCounts.set(r.editor_id, (completedCounts.get(r.editor_id) || 0) + 1);
-        }
+        assignmentCounts.set(r.user_id, r.total);
+        completedCounts.set(r.user_id, r.completed);
       }
     }
 
