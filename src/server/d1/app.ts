@@ -2251,7 +2251,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       pollArchive: polls.filter((p: any) => p.status !== "active"),
       ads: [],
       stories,
-      topics: (await db.prepare("SELECT id,name,slug,article_count,is_trending,created_at FROM topics ORDER BY name").all()).results ?? [],
+      topics: ((await db.prepare("SELECT id,name,slug,article_count,is_trending,created_at FROM topics ORDER BY name").all()).results ?? []).map((r: any) => { const o: any = {}; for (const [k, v] of Object.entries(r)) o[camel(k)] = v; o.isTrending = Boolean(r.is_trending); return o; }),
       magazines,
     });
   }

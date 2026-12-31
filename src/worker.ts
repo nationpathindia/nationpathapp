@@ -18,6 +18,7 @@ import type {
   PosterDesign,
   Subcategory,
   SupportedLanguage,
+  TopicItem,
 } from "./shared/types";
 import {
   ELECTION_META_COLUMNS,
@@ -320,6 +321,32 @@ function trimEdgeArticleForList(a: Article): Article {
     ...a,
     content: a.excerpt || (a.content ? a.content.slice(0, 320) : ""),
   };
+}
+
+// Normalize topic objects from any source (snapshot snake_case or store
+// camelCase) into the TopicItem contract consumed by the UI. Idempotent:
+// already-normalized objects pass through unchanged.
+function normalizeTopics(topics: unknown[]): TopicItem[] {
+  if (!Array.isArray(topics)) return [];
+  return topics
+    .map((t) => {
+      if (!t || typeof t !== "object") return null;
+      const topic = t as Record<string, unknown>;
+      const articleCount = Number(
+        topic.articleCount ?? topic.article_count ?? 0
+      );
+      const isTrending = Boolean(
+        topic.isTrending ?? topic.is_trending ?? false
+      );
+      return {
+        id: String(topic.id ?? ""),
+        name: String(topic.name ?? ""),
+        slug: String(topic.slug ?? ""),
+        articleCount: Number.isFinite(articleCount) ? articleCount : 0,
+        isTrending,
+      } as TopicItem;
+    })
+    .filter((t): t is TopicItem => t != null);
 }
 
 // Egress Fix 2: explicit list projection. Excludes the heavy detail-only
@@ -1476,7 +1503,7 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
       pollArchive: (state.polls || []).filter((p) => p.status !== "active"),
       ads: (state.ads || []).filter((a) => a.status === "active"),
       stories: (state.stories || []).filter((s) => s.status === "published"),
-      topics: state.topics || [],
+      topics: normalizeTopics(state.topics || []),
       magazines: (state.magazines || []).filter((m) => m.status === "published"),
       seoSettings: state.seoSettings,
       adminClaimed: bootstrapAdminClaimed,
@@ -1713,7 +1740,7 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
 
   if (path === "/api/news/topics" && request.method === "GET") {
     const state = await loadEdgeStateRoute(env, "news-topics", PROJECTED_FIELD_SETS.topics);
-    return json({ topics: state.topics || [] }, 200, 30);
+    return json({ topics: normalizeTopics(state.topics || []) }, 200, 30);
   }
 
   if (path === "/api/live" && request.method === "GET") {
@@ -3405,7 +3432,7 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
         subcategories: (((s.subcategories || []) as any[]).sort(
           (a: any, b: any) => (a.priority ?? 99) - (b.priority ?? 99)
         )),
-        topics: s.topics || [],
+        topics: normalizeTopics(s.topics || []),
         authors: s.authors || [],
         liveEvents: s.liveEvents || [],
         newsSources: s.newsSources || [],
