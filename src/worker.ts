@@ -1287,6 +1287,7 @@ async function handleAuthorShareShell(
       "Cache-Control": "public, max-age=60, s-maxage=60",
     },
   });
+}
 
 function isShareablePublicArticle(article: Article | null | undefined): boolean {
   if (!article) return false;
