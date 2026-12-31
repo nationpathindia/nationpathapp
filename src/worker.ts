@@ -95,6 +95,15 @@ import { PROJECTED_FIELD_SETS, isProjectedRouteEnabled } from "./server/projecte
 import { handleStoreBackedApi } from "./server/workerApi";
 import type { D1Database } from "./server/d1/types";
 import { handleD1EdgeRequest } from "./server/d1/production";
+import { loadD1PrerenderData } from "./server/d1/prerender";
+import {
+  buildCategoryPrerender,
+  buildHomepagePrerender,
+  buildCategorySeo,
+  buildHomepageSeo,
+  buildNotFoundHtml,
+  buildPrerenderedHtml,
+} from "./server/prerender";
 import { runEdgeCronTasksD1 } from "./server/d1/cron";
 import {
   resolveArticleBySlugOrAlias,
@@ -1029,13 +1038,34 @@ export function parseArticleSharePath(pathname: string): { categorySlug: string;
   return { categorySlug: parts[1].toLowerCase(), slug };
 }
 
+function isShareablePublicArticle(article: Article | null | undefined): boolean {
+  if (!article) return false;
+  if (article.isDeleted) return false;
+  if (article.status !== "approved" && article.status !== "published") return false;
+  const now = Date.now();
+  if (article.scheduledAt && Date.parse(article.scheduledAt) > now) return false;
+  if (article.publishedAt && Date.parse(article.publishedAt) > now) return false;
+  return true;
+}
+
+function buildArticleNotFoundResponse(request: Request, base: string): Response {
+  const body = buildNotFoundHtml(base, new URL(request.url).pathname);
+  return new Response(request.method === "HEAD" ? null : body, {
+    status: 404,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Robots-Tag": "noindex",
+    },
+  });
+}
+
 async function handleArticleShareShell(
   request: Request,
   env: CloudflareEnv,
   parsed: { categorySlug: string; slug: string },
   base: string
 ): Promise<Response | null> {
-  if (!env.ASSETS?.fetch) return null;
   const useD1 = Boolean(env.DB && (env.DB_BACKEND === "d1" || env.USE_D1_LOCAL === "1"));
   const candidates = [parsed.slug];
   const lower = parsed.slug.toLowerCase();
@@ -1043,29 +1073,38 @@ async function handleArticleShareShell(
 
   let article: Article | null = null;
   if (useD1) {
+    // D1-only resolution: fetchD1ArticleForShare applies isD1ArticlePublic
+    // (approved/published, not deleted, not scheduled/future). Drafts,
+    // scheduled, unpublished and future-published articles never resolve.
     for (const s of candidates) {
       article = await fetchD1ArticleForShare(env.DB!, s);
       if (article) break;
     }
-    if (!article) return null;
   } else {
     const supabase = createEdgeSupabase(env);
-    if (!supabase) return null;
-    for (const s of candidates) {
-      article = await fetchEdgeArticleBySlug(supabase, s, [], [], EDGE_ARTICLE_SHARE_COLUMNS);
-      if (article) break;
-    }
-    if (!article) {
+    if (supabase) {
       for (const s of candidates) {
-        const anyStatus = await fetchEdgeArticleBySlugAnyStatus(supabase, s, [], [], EDGE_ARTICLE_SHARE_COLUMNS);
-        if (anyStatus && isPublicArticleVisible(anyStatus)) {
-          article = anyStatus;
-          break;
+        article = await fetchEdgeArticleBySlug(supabase, s, [], [], EDGE_ARTICLE_SHARE_COLUMNS);
+        if (article) break;
+      }
+      if (!article) {
+        for (const s of candidates) {
+          const anyStatus = await fetchEdgeArticleBySlugAnyStatus(supabase, s, [], [], EDGE_ARTICLE_SHARE_COLUMNS);
+          if (anyStatus && isPublicArticleVisible(anyStatus)) {
+            article = anyStatus;
+            break;
+          }
         }
       }
     }
-    if (!article) return null;
   }
+
+  // Nonexistent, draft, scheduled, unpublished or future-published: genuine 404
+  // with noindex + no-store, emitted before the SPA ASSETS fallback so bots and
+  // crawlers never receive a 200 skeleton. Valid public articles still return
+  // the share shell with metadata + JSON-LD below.
+  if (!isShareablePublicArticle(article)) return buildArticleNotFoundResponse(request, base);
+  if (!env.ASSETS?.fetch) return null;
 
   let shellText = "";
   try {
@@ -3814,21 +3853,41 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
     } catch { return []; }
   }
 
-  async function fetchD1SitemapArticles(db: D1Database, nowIso: string): Promise<Array<{ slug: string; catSlug: string; publishedAt: string }>> {
+const D1_SITEMAP_WHERE = [
+    "a.status IN ('approved','published')",
+    "COALESCE(a.is_deleted, 0) = 0",
+    "COALESCE(a.no_index, 0) = 0",
+    "(a.scheduled_at IS NULL OR a.scheduled_at <= ?)",
+    "a.published_at <= ?",
+  ].join(" AND ");
+
+  async function countD1SitemapArticles(db: D1Database, nowIso: string): Promise<number> {
+    try {
+      const { results } = await db.prepare(
+        `SELECT COUNT(*) AS total FROM articles a
+         LEFT JOIN categories c ON c.id = a.category_id
+         WHERE ${D1_SITEMAP_WHERE}`
+      ).bind(nowIso, nowIso).all<Array<{ total: number }>>();
+      const parsed = Number((results || [])[0]?.total);
+      return Number.isFinite(parsed) ? parsed : 0;
+    } catch { return 0; }
+  }
+
+  async function fetchD1SitemapArticlesPage(
+    db: D1Database,
+    nowIso: string,
+    limit: number,
+    offset: number
+  ): Promise<Array<{ slug: string; catSlug: string; publishedAt: string }>> {
     try {
       const { results } = await db.prepare(
         `SELECT a.slug AS slug, a.published_at AS published_at, c.slug AS category_slug
          FROM articles a
          LEFT JOIN categories c ON c.id = a.category_id
-         WHERE a.status = 'approved'
-           AND COALESCE(a.is_deleted, 0) = 0
-           AND COALESCE(a.no_index, 0) = 0
-           AND (a.scheduled_at IS NULL OR a.scheduled_at <= ?)
-           AND a.published_at <= ?
-         ORDER BY a.published_at DESC
-LIMIT 2000`,
-         [nowIso, nowIso]
-       ).bind(nowIso, nowIso).all<Array<{ slug: string; published_at: string | null; category_slug: string | null }>>();
+         WHERE ${D1_SITEMAP_WHERE}
+         ORDER BY a.published_at DESC, a.slug ASC
+         LIMIT ? OFFSET ?`
+      ).bind(nowIso, nowIso, limit, offset).all<Array<{ slug: string; published_at: string | null; category_slug: string | null }>>();
       return (results || [])
         .filter((r) => Boolean(r && r.slug))
         .map((r) => ({ slug: r.slug, catSlug: r.category_slug || "national", publishedAt: d1PublishedAt(r.published_at) }));
@@ -3841,7 +3900,7 @@ LIMIT 2000`,
         `SELECT a.slug AS slug, a.title AS title, a.language AS language, a.published_at AS published_at, c.slug AS category_slug
          FROM articles a
          LEFT JOIN categories c ON c.id = a.category_id
-         WHERE a.status = 'approved'
+         WHERE a.status IN ('approved','published')
            AND COALESCE(a.is_deleted, 0) = 0
            AND COALESCE(a.no_index, 0) = 0
            AND (a.scheduled_at IS NULL OR a.scheduled_at <= ?)
@@ -3857,76 +3916,85 @@ LIMIT 250`,
     } catch { return []; }
   }
 
+  const SITEMAP_ARTICLE_CHUNK = 10000;
+  const SITEMAP_PORTLAL_ROUTES = [
+    "/",
+    "/trending",
+    "/live",
+    "/elections",
+    "/categories",
+    "/polls",
+    "/stories",
+    "/astrology",
+    "/astro",
+    "/astro/panchang",
+    "/astro/horoscope",
+    "/astro/kundli",
+    "/astro/matching",
+    "/astro/zodiac",
+    "/kids",
+    "/about",
+    "/editorial-policy",
+    "/advertiser",
+  ];
+  const xmlNoStore = {
+    "Content-Type": "application/xml; charset=utf-8",
+    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    "CDN-Cache-Control": "no-store",
+    "Cloudflare-CDN-Cache-Control": "no-store",
+  };
+  const buildPortalXml = (canonical: string): string =>
+    SITEMAP_PORTLAL_ROUTES.map((r) => `<url><loc>${canonical}${r}</loc><changefreq>daily</changefreq></url>`).join("");
+
+  const nowIso = new Date().toISOString();
+
   if (path === "/sitemap.xml") {
-    const useD1 = isD1Backend(env);
-    const nowIso = new Date().toISOString();
     const canonical = base.replace(/\/+$/, "");
-    const portalRoutes = [
-      "/",
-      "/trending",
-      "/live",
-      "/elections",
-      "/categories",
-      "/polls",
-      "/stories",
-      "/astrology",
-      "/astro",
-      "/astro/panchang",
-      "/astro/horoscope",
-      "/astro/kundli",
-      "/astro/matching",
-      "/astro/zodiac",
-      "/kids",
-      "/about",
-      "/editorial-policy",
-      "/advertiser",
-    ];
-    const portalXml = portalRoutes
-      .map((route) => `<url><loc>${canonical}${route}</loc><changefreq>daily</changefreq></url>`)
+    if (isD1Backend(env) && env.DB) {
+      const total = await countD1SitemapArticles(env.DB, nowIso);
+      const chunkCount = Math.max(1, Math.ceil(total / SITEMAP_ARTICLE_CHUNK));
+      const parts: string[] = [
+        `<sitemap><loc>${canonical}/sitemap-pages.xml</loc></sitemap>`,
+        `<sitemap><loc>${canonical}/sitemap-categories.xml</loc></sitemap>`,
+      ];
+      for (let i = 1; i <= chunkCount; i++) parts.push(`<sitemap><loc>${canonical}/sitemap-articles-${i}.xml</loc></sitemap>`);
+      return new Response(
+        `<?xml version="1.0" encoding="UTF-8"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${parts.join("")}</sitemapindex>`,
+        { headers: xmlNoStore }
+      );
+    }
+    // Non-D1 (legacy Supabase/edge): single urlset, no artificial 2,000 cap.
+    const state = await loadEdgeState(env);
+    const catXml = (state.categories || [])
+      .filter((c) => c.status === "active")
+      .map((c) => `<url><loc>${canonical}/category/${c.slug}</loc><changefreq>hourly</changefreq></url>`)
       .join("");
-    let catXml = "";
-    let articleUrls: Array<{ slug: string; catSlug: string; publishedAt: string }> = [];
-    if (useD1 && env.DB) {
-      const categories = await fetchD1SitemapCategories(env.DB);
-      catXml = categories
-        .map((c) => `<url><loc>${canonical}/category/${c.slug}</loc><changefreq>hourly</changefreq></url>`)
-        .join("");
-      articleUrls = await fetchD1SitemapArticles(env.DB, nowIso);
-    } else {
-      const state = await loadEdgeState(env);
-      catXml = (state.categories || [])
-        .filter((c) => c.status === "active")
-        .map((c) => `<url><loc>${canonical}/category/${c.slug}</loc><changefreq>hourly</changefreq></url>`)
-        .join("");
-      articleUrls = (state.articles || [])
-        .filter((a) => isPublicArticleVisible(a) && !a.noIndex)
-        .map((a) => ({ slug: a.slug, catSlug: a.category?.slug || "national", publishedAt: a.publishedAt }));
-      if (state.supabase) {
-        try {
-          const { data: rows } = await state.supabase
-            .from("articles")
-            // Egress Fix 4: no source_payload — category slug from embedded
-            // categories FK; NULL-FK rows fall back to source_payload slug.
-            .select("slug, published_at, scheduled_at, category_id, categories(slug)")
-            .eq("status", "approved")
-            .eq("is_deleted", false)
-            .eq("no_index", false)
-            .lte("published_at", new Date().toISOString())
-            .order("published_at", { ascending: false })
-            .limit(2000);
-          if (Array.isArray(rows) && rows.length > 0) {
-            await attachArticleSourcePayloads(
-              state.supabase,
-              rows as Array<Record<string, unknown>>,
-              (r) => !(r.categories as { slug?: unknown } | null)?.slug
-            );
-            const nowMs = Date.now();
-            articleUrls = rows
-              .filter((r: Record<string, unknown>) => {
-                const scheduledMs = r.scheduled_at ? Date.parse(String(r.scheduled_at)) : NaN;
-                return Number.isNaN(scheduledMs) || scheduledMs <= nowMs;
-              })
-              .map((r: Record<string, unknown>) => {
+    let articleUrls: Array<{ slug: string; catSlug: string; publishedAt: string }> = (state.articles || [])
+      .filter((a) => isPublicArticleVisible(a) && !a.noIndex)
+      .map((a) => ({ slug: a.slug, catSlug: a.category?.slug || "national", publishedAt: a.publishedAt }));
+    if (state.supabase) {
+      try {
+        const { data: rows } = await state.supabase
+          .from("articles")
+          .select("slug, published_at, scheduled_at, category_id, categories(slug)")
+          .eq("status", "approved")
+          .eq("is_deleted", false)
+          .eq("no_index", false)
+          .lte("published_at", new Date().toISOString())
+          .order("published_at", { ascending: false });
+        if (Array.isArray(rows) && rows.length > 0) {
+          await attachArticleSourcePayloads(
+            state.supabase,
+            rows as Array<Record<string, unknown>>,
+            (r) => !(r.categories as { slug?: unknown } | null)?.slug
+          );
+          const nowMs = Date.now();
+          articleUrls = rows
+            .filter((r: Record<string, unknown>) => {
+              const scheduledMs = r.scheduled_at ? Date.parse(String(r.scheduled_at)) : NaN;
+              return Number.isNaN(scheduledMs) || scheduledMs <= nowMs;
+            })
+            .map((r: Record<string, unknown>) => {
               const sp = (r.source_payload && typeof r.source_payload === "object" ? r.source_payload : {}) as Record<string, unknown>;
               const embeddedSlug = (r.categories as { slug?: unknown } | null)?.slug;
               return {
@@ -3935,30 +4003,59 @@ LIMIT 250`,
                 publishedAt: r.published_at ? new Date(String(r.published_at)).toISOString() : new Date().toISOString(),
               };
             });
-          }
-        } catch {
-          // keep snapshot list fallback
         }
+      } catch {
+        // keep snapshot list fallback
       }
     }
-
     const artXml = articleUrls
       .map((a) => `<url><loc>${canonical}/news/${a.catSlug}/${a.slug}</loc><lastmod>${a.publishedAt}</lastmod></url>`)
       .join("");
-
     return new Response(
-      `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${portalXml}${catXml}${artXml}</urlset>`,
-      {
-        headers: {
-          "Content-Type": "application/xml; charset=utf-8",
-          "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
-          "CDN-Cache-Control": "no-store",
-          "Cloudflare-CDN-Cache-Control": "no-store",
-        },
-      }
+      `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${buildPortalXml(canonical)}${catXml}${artXml}</urlset>`,
+      { headers: xmlNoStore }
+    );
+  } else if (path === "/sitemap-pages.xml") {
+    if (!isD1Backend(env) || !env.DB) return new Response("Not Found", { status: 404 });
+    const canonical = base.replace(/\/+$/, "");
+    return new Response(
+      `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${buildPortalXml(canonical)}</urlset>`,
+      { headers: xmlNoStore }
+    );
+  } else if (path === "/sitemap-categories.xml") {
+    if (!isD1Backend(env) || !env.DB) return new Response("Not Found", { status: 404 });
+    const canonical = base.replace(/\/+$/, "");
+    const categories = await fetchD1SitemapCategories(env.DB);
+    const catXml = categories
+      .map((c) => `<url><loc>${canonical}/category/${c.slug}</loc><changefreq>hourly</changefreq></url>`)
+      .join("");
+    return new Response(
+      `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${catXml}</urlset>`,
+      { headers: xmlNoStore }
+    );
+  } else if (/^\/sitemap-articles-\d+\.xml$/.test(path)) {
+    if (!isD1Backend(env) || !env.DB) return new Response("Not Found", { status: 404 });
+    const canonical = base.replace(/\/+$/, "");
+    const match = path.match(/^\/sitemap-articles-(\d+)\.xml$/);
+    const n = Number(match?.[1]);
+    const total = await countD1SitemapArticles(env.DB, nowIso);
+    const chunkCount = Math.max(1, Math.ceil(total / SITEMAP_ARTICLE_CHUNK));
+    if (!Number.isFinite(n) || n < 1 || n > chunkCount) return new Response("Not Found", { status: 404 });
+    const offset = (n - 1) * SITEMAP_ARTICLE_CHUNK;
+    const rows = await fetchD1SitemapArticlesPage(env.DB, nowIso, SITEMAP_ARTICLE_CHUNK, offset);
+    const artXml = rows
+      .map((a) => `<url><loc>${canonical}/news/${a.catSlug}/${a.slug}</loc><lastmod>${a.publishedAt}</lastmod></url>`)
+      .join("");
+    return new Response(
+      `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${artXml}</urlset>`,
+      { headers: xmlNoStore }
     );
   }
 
+  // Google News sitemap: intentionally capped at 250 recent (last 48h) articles.
+  // Eligible recent articles beyond 250 are still enumerated in /sitemap.xml
+  // (and its chunked sitemap-articles-N.xml files); this feed is only the
+  // News-specific last-48h slice. The cap is documented, not silent.
   if (path === "/news-sitemap.xml") {
     const escXml = (s: string) =>
       String(s || "")
@@ -4093,7 +4190,7 @@ LIMIT 250`,
 
   if (path === "/robots.txt") {
     return new Response(
-      `User-agent: *\nAllow: /\nAllow: /astrology\nAllow: /astro/\nAllow: /kids\nDisallow: /admin\nDisallow: /dashboard\nDisallow: /api/\nSitemap: ${base}/sitemap.xml\nSitemap: ${base}/news-sitemap.xml\n`,
+      `User-agent: *\nAllow: /\nAllow: /astrology\nAllow: /astro/\nAllow: /kids\nAllow: /api/news/\nAllow: /api/health\nAllow: /api/system/status\nDisallow: /admin\nDisallow: /dashboard\nDisallow: /api/admin\nDisallow: /api/auth\nDisallow: /api/cron\nDisallow: /api/internal\nDisallow: /api/\nSitemap: ${base}/sitemap.xml\nSitemap: ${base}/news-sitemap.xml\n`,
       {
         headers: { "Content-Type": "text/plain; charset=utf-8" },
       }
@@ -4729,10 +4826,92 @@ export function buildAdminDashboardPayload(state: Awaited<ReturnType<typeof load
   };
 }
 
+export async function handlePrerenderRequest(request: Request, env: CloudflareEnv): Promise<Response | null> {
+  if (request.method !== "GET" && request.method !== "HEAD") return null;
+  if (!env.DB || !(env.DB_BACKEND === "d1" || env.USE_D1_LOCAL === "1")) return null;
+  if (!env.ASSETS) return null;
+
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, "") || "/";
+  let categorySlug: string | null = null;
+  let subcategorySlug: string | null = null;
+
+  if (path === "/") {
+    // Homepage prerender.
+  } else if (path.startsWith("/category/")) {
+    const parts = path.split("/").filter(Boolean).slice(1);
+    if (parts.length === 1) {
+      categorySlug = parts[0];
+    } else if (parts.length === 2) {
+      categorySlug = parts[0];
+      subcategorySlug = parts[1];
+    } else {
+      return null;
+    }
+  } else {
+    const segments = path.split("/").filter(Boolean);
+    if (segments.length === 1) {
+      if (isKnownRoute(path)) return null;
+      categorySlug = decodeURIComponent(segments[0]);
+    } else {
+      return null;
+    }
+  }
+
+  try {
+    const data = await loadD1PrerenderData(env.DB, {
+      categorySlug: categorySlug ?? undefined,
+      subcategorySlug: subcategorySlug ?? undefined,
+    });
+    if (categorySlug && (!data.category || (subcategorySlug && !data.subcategory))) {
+      const notFound = buildNotFoundHtml(url.origin, path);
+      return new Response(request.method === "HEAD" ? null : notFound, {
+        status: 404,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Robots-Tag": "noindex",
+        },
+      });
+    }
+
+    const shellResp = await env.ASSETS.fetch(new Request(new URL("/index.html", request.url)));
+    if (!shellResp.ok) return null;
+    const shell = await shellResp.text();
+    const isCategory = Boolean(categorySlug && data.category);
+    const seo = isCategory
+      ? buildCategorySeo(data.category as NonNullable<typeof data.category>, data.subcategory, url.origin)
+      : buildHomepageSeo(url.origin);
+    const content = isCategory
+      ? buildCategoryPrerender(data, data.category as NonNullable<typeof data.category>, data.subcategory)
+      : buildHomepagePrerender(data);
+    const html = buildPrerenderedHtml(shell, seo, content);
+    const headers: Record<string, string> = {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "public, max-age=0, s-maxage=60, stale-while-revalidate=120",
+    };
+    if (request.method === "HEAD") return new Response(null, { status: 200, headers });
+    return new Response(html, { status: 200, headers });
+  } catch (error) {
+    console.error("[Worker] D1 prerender failed:", path, error);
+    const body = buildNotFoundHtml(url.origin, path);
+    return new Response(request.method === "HEAD" ? null : body, {
+      status: 503,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Retry-After": "60",
+      },
+    });
+  }
+}
+
 export default {
   async fetch(request: Request, env: CloudflareEnv): Promise<Response> {
     const edgeResp = await handleEdgeRequest(request, env);
     if (edgeResp) return applyRequestCors(edgeResp, request, env);
+    const prerenderResp = await handlePrerenderRequest(request, env);
+    if (prerenderResp) return prerenderResp;
     if (env.ASSETS) {
       const assetResp = await env.ASSETS.fetch(request);
       // Prevent SPA fallback from masking missing hashed asset files (e.g.
