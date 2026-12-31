@@ -64,13 +64,13 @@ export async function handleContributorsApi(db: D1Database, req: Request, url: U
     const lifetimeViewsArticles7d = await db.prepare("SELECT COALESCE(SUM(views),0) AS s FROM articles WHERE COALESCE(is_deleted,0) != 1 AND REPLACE(COALESCE(published_at,created_at), '\"', '') >= ?").bind(sevenDaysAgo).first<{ s: number }>();
 
     // Views last 7 days — B: views actually received within window (from rollups, UNKNOWN if no data)
-    const viewsReceived7d = await db.prepare("SELECT SUM(views) AS s FROM analytics_daily_rollups WHERE scope='daily_total' AND REPLACE(stat_date, '\"', '') >= ?").bind(sevenDaysAgo).first<{ s: number | null }>();
+    const viewsReceived7d = await db.prepare("SELECT SUM(views) AS s, COUNT(DISTINCT REPLACE(stat_date, '\"', '')) AS days FROM analytics_daily_rollups WHERE scope='daily_total' AND REPLACE(stat_date, '\"', '') >= ?").bind(sevenDaysAgo).first<{ s: number | null; days: number }>();
 
     // Views last 30 days — A: lifetime views on articles published within window
     const lifetimeViewsArticles30d = await db.prepare("SELECT COALESCE(SUM(views),0) AS s FROM articles WHERE COALESCE(is_deleted,0) != 1 AND REPLACE(COALESCE(published_at,created_at), '\"', '') >= ?").bind(thirtyDaysAgo).first<{ s: number }>();
 
     // Views last 30 days — B: views actually received within window (from rollups, UNKNOWN if no data)
-    const viewsReceived30d = await db.prepare("SELECT SUM(views) AS s FROM analytics_daily_rollups WHERE scope='daily_total' AND REPLACE(stat_date, '\"', '') >= ?").bind(thirtyDaysAgo).first<{ s: number | null }>();
+    const viewsReceived30d = await db.prepare("SELECT SUM(views) AS s, COUNT(DISTINCT REPLACE(stat_date, '\"', '')) AS days FROM analytics_daily_rollups WHERE scope='daily_total' AND REPLACE(stat_date, '\"', '') >= ?").bind(thirtyDaysAgo).first<{ s: number | null; days: number }>();
 
     // Active assignments
     const activeAssignments = await db.prepare("SELECT COUNT(*) AS c FROM editorial_assignments WHERE status NOT IN ('completed','cancelled')").first<{ c: number }>();
@@ -86,8 +86,10 @@ export async function handleContributorsApi(db: D1Database, req: Request, url: U
         totalLifetimeViews: totalViews?.s ?? 0,
         lifetimeViewsArticlesLast7Days: lifetimeViewsArticles7d?.s ?? 0,
         viewsReceivedLast7Days: viewsReceived7d === null ? null : (viewsReceived7d.s ?? 0),
+        viewsReceived7dCoverageDays: viewsReceived7d === null ? 0 : (viewsReceived7d.days ?? 0),
         lifetimeViewsArticlesLast30Days: lifetimeViewsArticles30d?.s ?? 0,
         viewsReceivedLast30Days: viewsReceived30d === null ? null : (viewsReceived30d.s ?? 0),
+        viewsReceived30dCoverageDays: viewsReceived30d === null ? 0 : (viewsReceived30d.days ?? 0),
         activeAssignments: activeAssignments?.c ?? 0,
         completedAssignments: completedAssignments?.c ?? 0,
         viewTrackingNote: "viewsReceived* uses analytics_daily_rollups; null means no rollup data (UNKNOWN), not zero.",
