@@ -1,3 +1,4 @@
+import type { D1Database } from "./types";
 // D1 Test Worker — isolated, non-production.
 // Binds only to disposable D1 nationpath-d1-test-disposable.
 // Does NOT access production Supabase, R2, KV, or the production Worker.
