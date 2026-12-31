@@ -22,6 +22,19 @@ export const DEFAULT_AD_SYSTEM_SETTINGS: AdSystemSettings = {
   isolateAstroCampaigns: true,
   adsenseFallbackEnabled: false,
   adsensePublisherId: "ca-pub-3337012180933768",
+  providerMonetagEnabled: true,
+  providerAdsterraEnabled: true,
+  providerAdsenseEnabled: false,
+  providerCustomEnabled: true,
+  monetagBannerEnabled: true,
+  monetagNativeEnabled: true,
+  monetagInPageEnabled: true,
+  monetagPushEnabled: true,
+  monetagPopunderEnabled: true,
+  monetagVignetteEnabled: false,
+  adsterraDisplayBannerEnabled: true,
+  adsterraSocialBarEnabled: true,
+  adsenseAllFormatsEnabled: false,
 };
 
 export const LEGACY_PLACEMENT_TO_CODE: Record<string, string> = {

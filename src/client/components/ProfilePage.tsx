@@ -4,6 +4,7 @@ import { useApp } from "../context/AppContext";
 export function ProfilePage() {
   const { user, token, refreshMe } = useApp();
   const [profile, setProfile] = useState<any>(null);
+  const [author, setAuthor] = useState<any>(null);
   const [name, setName] = useState("");
   const [mobile, setMobile] = useState("");
   const [file, setFile] = useState<File | null>(null);
@@ -14,6 +15,17 @@ export function ProfilePage() {
   const [err, setErr] = useState<string | null>(null);
   const [payments, setPayments] = useState<any[]>([]);
   const [paymentsLoading, setPaymentsLoading] = useState(false);
+  const [authorName, setAuthorName] = useState("");
+  const [authorDesignation, setAuthorDesignation] = useState("");
+  const [authorBio, setAuthorBio] = useState("");
+  const [authorExpertise, setAuthorExpertise] = useState("");
+  const [authorLocation, setAuthorLocation] = useState("");
+  const [authorBeat, setAuthorBeat] = useState("");
+  const [authorSocial, setAuthorSocial] = useState("{}");
+  const [authorPublic, setAuthorPublic] = useState(false);
+  const [authorSaving, setAuthorSaving] = useState(false);
+  const [authorMsg, setAuthorMsg] = useState<string | null>(null);
+  const [authorErr, setAuthorErr] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const authHeaders = (): Record<string, string> => {
@@ -30,6 +42,15 @@ export function ProfilePage() {
         setProfile(j.user);
         setName(j.user?.name || "");
         setMobile(j.user?.mobile || "");
+        setAuthor(j.author || null);
+        setAuthorName(j.author?.name || "");
+        setAuthorDesignation(j.author?.designation || "");
+        setAuthorBio(j.author?.bio || "");
+        setAuthorExpertise(j.author?.expertise || "");
+        setAuthorLocation(j.author?.location || "");
+        setAuthorBeat(j.author?.beat || "");
+        setAuthorSocial(j.author?.socialLinks ? JSON.stringify(j.author.socialLinks, null, 2) : "{}");
+        setAuthorPublic(j.author?.publicProfile === true);
       }
     })();
     (async () => {
@@ -77,6 +98,64 @@ export function ProfilePage() {
     }
   };
 
+  const parseSocialInput = (raw: string): Record<string, string> | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return {};
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+      const out: Record<string, string> = {};
+      for (const [key, value] of Object.entries(parsed)) {
+        if (typeof value !== "string") return null;
+        out[key] = value;
+      }
+      return out;
+    } catch {
+      return null;
+    }
+  };
+
+  const saveAuthor = async () => {
+    const social = parseSocialInput(authorSocial);
+    if (!social) {
+      setAuthorErr("Social links must be a JSON object of platform -> URL.");
+      return;
+    }
+    setAuthorSaving(true);
+    setAuthorErr(null);
+    setAuthorMsg(null);
+    try {
+      const payload: any = {
+        createAuthor: !author,
+        author: {
+          ...(author ? {} : { name: authorName }),
+          designation: authorDesignation,
+          bio: authorBio,
+          expertise: authorExpertise,
+          location: authorLocation,
+          beat: authorBeat,
+          socialLinks: social,
+          publicProfile: authorPublic,
+        },
+      };
+      const res = await fetch("/api/profile", {
+        method: "PATCH",
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j.error || "Save failed");
+      setAuthor(j.author);
+      setProfile(j.user);
+      setAuthorMsg(author ? "Author profile updated" : "Author profile created");
+      await refreshMe();
+    } catch (e: any) {
+      setAuthorErr(e.message);
+    } finally {
+      setAuthorSaving(false);
+    }
+  };
+
   const uploadAvatar = async () => {
     if (!file || !preview) return;
     setUploading(true); setErr(null); setMsg(null);
@@ -89,6 +168,7 @@ export function ProfilePage() {
       const j = await res.json();
       if (!res.ok) throw new Error(j.error || "Upload failed");
       setProfile(j.user);
+      setAuthor(j.author);
       setFile(null); setPreview(null);
       setMsg("Avatar saved");
       await refreshMe();
@@ -106,6 +186,7 @@ export function ProfilePage() {
       const j = await res.json();
       if (!res.ok) throw new Error(j.error || "Remove failed");
       setProfile(j.user);
+      setAuthor(j.author);
       setMsg("Avatar removed");
       await refreshMe();
     } catch (e: any) {
@@ -146,6 +227,71 @@ export function ProfilePage() {
         <label className="block text-sm font-semibold">Role (read-only)
           <input className="mt-1 w-full border rounded px-3 py-2 bg-gray-100" value={profile?.role || ""} readOnly />
         </label>
+      </div>
+      <div className="border rounded p-4 space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <p className="font-semibold">Author Profile</p>
+          {author?.slug ? (
+            author.publicProfile ? (
+              <a href={`/authors/${author.slug}`} className="text-xs font-semibold text-[#163C80] hover:underline">View public author profile</a>
+            ) : (
+              <span className="text-xs text-[#5f6368]">Author profile (private)</span>
+            )
+          ) : null}
+        </div>
+        {authorMsg && <p className="text-sm text-green-700">{authorMsg}</p>}
+        {authorErr && <p className="text-sm text-red-700">{authorErr}</p>}
+        {!author && <p className="text-sm text-[#5f6368]">You do not have an author profile yet. Create one to publish under your own profile.</p>}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {!author && (
+            <label className="block text-sm font-semibold">Author name
+              <input className="mt-1 w-full border rounded px-3 py-2" value={authorName} onChange={(e) => setAuthorName(e.target.value)} />
+            </label>
+          )}
+          <label className="block text-sm font-semibold">Designation
+            <input className="mt-1 w-full border rounded px-3 py-2" value={authorDesignation} onChange={(e) => setAuthorDesignation(e.target.value)} />
+          </label>
+          <label className="block text-sm font-semibold">Expertise
+            <input className="mt-1 w-full border rounded px-3 py-2" value={authorExpertise} onChange={(e) => setAuthorExpertise(e.target.value)} placeholder="Comma or semicolon separated" />
+          </label>
+          <label className="block text-sm font-semibold">Location
+            <input className="mt-1 w-full border rounded px-3 py-2" value={authorLocation} onChange={(e) => setAuthorLocation(e.target.value)} />
+          </label>
+          <label className="block text-sm font-semibold">Beat
+            <input className="mt-1 w-full border rounded px-3 py-2" value={authorBeat} onChange={(e) => setAuthorBeat(e.target.value)} />
+          </label>
+          <label className="block text-sm font-semibold sm:col-span-2">Bio
+            <textarea className="mt-1 w-full border rounded px-3 py-2" rows={3} value={authorBio} onChange={(e) => setAuthorBio(e.target.value)} />
+          </label>
+          <label className="block text-sm font-semibold sm:col-span-2">Social links (JSON)
+            <textarea className="mt-1 w-full border rounded px-3 py-2 font-mono text-xs" rows={3} value={authorSocial} onChange={(e) => setAuthorSocial(e.target.value)} placeholder={'{"twitter":"@handle","website":"https://example.com"}'} />
+          </label>
+        </div>
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={authorPublic} onChange={(e) => setAuthorPublic(e.target.checked)} />
+          Public author profile (listed on the Authors page and linked from articles)
+        </label>
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="button" onClick={saveAuthor} disabled={authorSaving} className="px-5 py-2.5 rounded-lg bg-[#163C80] text-white text-sm font-semibold disabled:opacity-50">
+            {authorSaving ? "Saving..." : author ? "Save author profile" : "Create author profile"}
+          </button>
+          {author?.publicProfile && author?.slug && (
+            <a href={`/authors/${author.slug}`} className="px-4 py-2.5 rounded-lg border text-sm font-semibold">View public profile</a>
+          )}
+          {author && !author.publicProfile && (
+            <p className="text-xs text-[#5f6368]">Private: this profile is not listed publicly until you enable the public profile option.</p>
+          )}
+        </div>
+        {author && (
+          <div className="border-t pt-3 text-xs text-[#5f6368] space-y-1">
+            <p><span className="font-semibold">Name:</span> {author.name} · <span className="font-semibold">Slug:</span> {author.slug}</p>
+            {author.expertise && <p><span className="font-semibold">Expertise:</span> {author.expertise}</p>}
+            {author.location && <p><span className="font-semibold">Location:</span> {author.location}</p>}
+            {author.socialLinks && Object.keys(author.socialLinks).length > 0 && (
+              <p><span className="font-semibold">Social:</span> {Object.entries(author.socialLinks).map(([k, v]) => `${k}: ${v}`).join(" · ")}</p>
+            )}
+          </div>
+        )}
       </div>
       <div className="border rounded p-4 space-y-2">
         <p className="font-semibold">Subscription</p>

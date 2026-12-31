@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
+import { DynamicAdSlot } from "./AdSlotRenderer";
 import {
   BarChart2,
   Bookmark,

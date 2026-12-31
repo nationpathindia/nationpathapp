@@ -14,6 +14,10 @@ export class ArticleCommentsRepository extends D1Repository {
     const r = await this.run("DELETE FROM article_comments WHERE id=?", [id]);
     return r.meta?.changes ?? 0;
   }
+  async update(id: string, status: string): Promise<number> {
+    const r = await this.run("UPDATE article_comments SET status=? WHERE id=?", [status, id]);
+    return r.meta?.changes ?? 0;
+  }
 }
 
 export class MediaAssetsRepository extends D1Repository {

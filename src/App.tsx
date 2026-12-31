@@ -24,6 +24,12 @@ const ArticleReaderPage = lazy(() =>
 // loading caused measured CLS (fallback swap pushed the footer).
 import { CategoryPage } from "./client/components/CategoryAndInstitutionalPages";
 import { ElectionsPage } from "./client/components/ElectionsPage";
+const AuthorListingPage = lazy(() =>
+  import("./client/components/AuthorListingPage").then((m) => ({ default: m.AuthorListingPage }))
+);
+const AuthorProfilePage = lazy(() =>
+  import("./client/components/AuthorProfilePage").then((m) => ({ default: m.AuthorProfilePage }))
+);
 const VoterInformationPage = lazy(() =>
   import("./client/components/elections/VoterInformationPage").then((m) => ({ default: m.VoterInformationPage }))
 );
@@ -408,6 +414,11 @@ function RouterView() {
   const artMatch = clean.match(/^\/news\/[^/]+\/([^/]+)$/);
   if (artMatch) return <ArticleReaderPage slug={decodeURIComponent(artMatch[1])} />;
 
+  const authorsMatch = clean.match(/^\/authors\/([^/]+)$/);
+  if (authorsMatch) return <AuthorProfilePage slug={decodeURIComponent(authorsMatch[1])} />;
+
+  if (clean === "/authors") return <AuthorListingPage />;
+
   return <LegacyRouteResolver path={clean} />;
 }
 
@@ -515,9 +526,7 @@ function AppShell() {
         </Suspense>
       </motion.div>
       {!isIndependentPortal && <MonetagZoneLoader />}
-      {/* AdsterraSocialBar disabled per advertising policy: floating third-party
-          widget that self-places via script injection and may cover content. */}
-      {/* {!isIndependentPortal && <AdsterraSocialBar />} */}
+      {!isIndependentPortal && <AdsterraSocialBar />}
       {isAstroPortal ? <AstroFooter /> : isKidsPortal ? <KidsFooter /> : isIndependentPortal ? null : <Footer />}
       {stickyCtx.showSticky && !isIndependentPortal && (
         <MobileStickyAdBar

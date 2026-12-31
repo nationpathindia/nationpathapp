@@ -7,6 +7,9 @@
 import { D1Database } from "./types";
 import { handleArticlesApi } from "./app";
 import { handleReadsApi } from "./app";
+import { handleEditorialApi } from "./editorial";
+import { handleContributorsApi } from "./contributors";
+import { handleTeamApi } from "./team";
 import { handleAuthApi } from "./auth";
 import { handleScheduledTick } from "./app";
 
@@ -27,6 +30,37 @@ export async function handleD1EdgeRequest(
   const adminExpected = env.ADMIN_TOKEN ?? "";
   const sessionSecret = env.SESSION_SECRET ?? "";
 
+  // Media proxy: serve R2 objects same-origin so browser previews resolve
+  // without a standalone media host. Handle directly here using the R2
+  // binding (passed via env), instead of falling through to worker.ts.
+  if (path.startsWith("/api/media/serve/")) {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return new Response(JSON.stringify({ error: "Method not allowed." }), { status: 405, headers: { "Content-Type": "application/json" } });
+    }
+    const key = decodeURIComponent(path.slice("/api/media/serve/".length));
+    const r2 = (env as { R2?: { get: (k: string) => Promise<any> } }).R2;
+    if (!r2) {
+      return new Response(JSON.stringify({ error: "R2 binding unavailable." }), { status: 503, headers: { "Content-Type": "application/json" } });
+    }
+    try {
+      const obj = await r2.get(key);
+      if (!obj) {
+        return new Response(JSON.stringify({ error: "Media object not found." }), { status: 404, headers: { "Content-Type": "application/json" } });
+      }
+      const headers = new Headers();
+      const et = (obj as { httpMetadata?: { contentType?: string } }).httpMetadata?.contentType;
+      const contentType = et || "application/octet-stream";
+      headers.set("Content-Type", contentType);
+      headers.set("Cache-Control", "public, max-age=86400, immutable");
+      headers.set("Access-Control-Allow-Origin", "*");
+      const body = request.method === "HEAD" ? null : (obj as { body: ReadableStream }).body;
+      return new Response(body, { status: 200, headers });
+    } catch (err) {
+      console.error("[media-proxy] R2 get failed:", key, err instanceof Error ? err.message : err);
+      return new Response(JSON.stringify({ error: "Media proxy error." }), { status: 502, headers: { "Content-Type": "application/json" } });
+    }
+  }
+
   // Auth routes
   if (path.startsWith("/api/auth/")) {
     return await handleAuthApi(db, request, url, env as any);
@@ -40,6 +74,26 @@ export async function handleD1EdgeRequest(
   // Article API (admin + public)
   if (path.startsWith("/api/articles") || path.startsWith("/api/admin/articles")) {
     return await handleArticlesApi(db, request, url, path, adminExpected, sessionSecret);
+  }
+
+  // Editorial desks API (must be checked before general editorial prefix)
+  if (path.startsWith("/api/admin/editorial-desks")) {
+    return await handleReadsApi(db, request, url, path, adminExpected, sessionSecret, env);
+  }
+
+  // Editorial operations API (assignments + feedback)
+  if (path.startsWith("/api/admin/editorial")) {
+    return await handleEditorialApi(db, request, url, path, sessionSecret);
+  }
+
+  // Contributors Intelligence API
+  if (path.startsWith("/api/admin/contributors")) {
+    return await handleContributorsApi(db, request, url, path, sessionSecret);
+  }
+
+  // Editorial Team API
+  if (path.startsWith("/api/admin/team")) {
+    return await handleTeamApi(db, request, url, path, sessionSecret);
   }
 
   // Read API (all remaining domains)

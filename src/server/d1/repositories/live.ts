@@ -2,7 +2,7 @@ import { D1Repository } from "../repository";
 import { toSqliteTimestamp, toJsonText } from "../convert";
 
 export class LiveEventsRepository extends D1Repository {
-  async list(): Promise<any[]> { return this.all("SELECT id,title,slug,segment,status,is_featured,show_on_homepage,show_in_live_center,enable_automation,update_count,created_at,updated_at FROM live_events ORDER BY created_at DESC"); }
+  async list(limit = 200, offset = 0): Promise<any[]> { return this.all(`SELECT id,title,slug,segment,status,is_featured,show_on_homepage,show_in_live_center,enable_automation,update_count,created_at,updated_at FROM live_events ORDER BY created_at DESC LIMIT ? OFFSET ?`, [limit, offset]); }
   async get(id: string): Promise<any | null> { return this.first("SELECT * FROM live_events WHERE id=?", [id]); }
   async upsert(e: any): Promise<void> {
     const now = toSqliteTimestamp(new Date());

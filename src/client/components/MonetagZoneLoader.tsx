@@ -14,7 +14,7 @@ export interface MonetagZone {
 // - Banner / native: handled by Adsterra (ON), no separate Monetag banner zone.
 export const MONETAG_ZONES: MonetagZone[] = [
   { zoneId: "12461306", src: "https://nap5k.com/tag.min.js", format: "inpage-push" },
-  { zoneId: "12461300", src: "", format: "popunder" },
+  { zoneId: "12461300", src: "https://al5sm.com/tag.min.js", format: "popunder" },
 ];
 
 // Push notification opt-in storage key.
@@ -140,4 +140,67 @@ export function MonetagZoneLoader() {
   }, [clean, excluded]);
 
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// Push Notification Opt-In (T3)
+// User-facing consent component. Shows a dismissible banner when push is not
+// opted in. Clicking "Allow" calls setPushOptIn(true), which causes
+// MonetagZoneLoader to load the push zone script on the next render.
+// Place this component in the site layout (e.g., footer or banner slot).
+// ---------------------------------------------------------------------------
+export function MonetagPushOptIn({
+  className = "fixed bottom-4 left-4 right-4 sm:bottom-6 sm:left-6 sm:right-6 max-w-md z-50",
+}: {
+  className?: string;
+}) {
+  const optedIn = isPushOptedIn();
+  const { user } = useApp();
+  const isPro = Boolean(user?.isPro);
+  const excluded = isPro;
+
+  if (optedIn || excluded) return null;
+
+  return (
+    <div
+      className={`${className} rounded-xl border border-[#E7DFD2] bg-white p-4 shadow-lg`}
+      role="banner"
+      aria-label="Push notifications"
+    >
+      <div className="flex items-start gap-3">
+        <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#163C80] text-white">
+          <span className="text-[10px] font-bold">N</span>
+        </div>
+        <div className="flex-1">
+          <h3 className="text-sm font-bold text-slate-900 leading-tight">
+            Enable Push Notifications
+          </h3>
+          <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+            Get breaking news alerts from NationPath India. You can opt out at
+            any time.
+          </p>
+        </div>
+        <div className="flex items-end gap-2 mt-2 sm:mt-0">
+          <button
+            type="button"
+            onClick={() => {
+              setPushOptIn(true);
+              // Dispatch a custom event so MonetagZoneLoader can react if needed
+              window.dispatchEvent(new CustomEvent("np-monetag-push-opted-in"));
+            }}
+            className="px-3 py-1.5 rounded-lg bg-[#163C80] text-white text-xs font-semibold hover:bg-[#0e3066] transition"
+          >
+            Allow
+          </button>
+          <button
+            type="button"
+            onClick={() => setPushOptIn(false)}
+            className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 text-xs font-semibold hover:bg-slate-50 transition"
+          >
+            Not Now
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }

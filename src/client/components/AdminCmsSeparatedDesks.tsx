@@ -5372,7 +5372,7 @@ export function NewsroomWorkspace({ dashboard, overview, token, onOpenSection, o
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3">
               <select className="cms2-input text-xs" value={teamRoleFilter} onChange={(e) => { setTeamRoleFilter(e.target.value); setTeamPage(1); }} aria-label="Role filter">
                 <option value="">All Roles</option>
-                {["superadmin", "admin", "editor", "reporter", "user", "advertiser"].map((r) => <option key={r} value={r}>{r}</option>)}
+                {["superadmin", "admin", "editor", "reporter"].map((r) => <option key={r} value={r}>{r}</option>)}
               </select>
               <select className="cms2-input text-xs" value={teamStatusFilter} onChange={(e) => { setTeamStatusFilter(e.target.value); setTeamPage(1); }} aria-label="Status filter">
                 <option value="">All Status</option>

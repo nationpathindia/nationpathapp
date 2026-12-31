@@ -8,6 +8,7 @@ import type {
   AdPlacementRecord,
   AdSectionKey,
   AdSponsorshipRecord,
+  AdSystemSettings,
   AuthUser,
 } from "../shared/types";
 import {
@@ -42,6 +43,16 @@ const SECTION_ENUM = z.enum([
   "category",
   "mobile",
 ]);
+
+// ============================================================================
+// T8 — Granular ad role helper
+// ============================================================================
+// Checks whether a user has advertising-manager-level access (superadmin or admin).
+// Can be used inline in endpoints that need stricter access than requireStaff.
+// A dedicated "advertising_manager" D1 role can be wired in later with schema approval.
+export function isAdvertisingManager(user: AuthUser | null): boolean {
+  return Boolean(user) && ["superadmin", "admin"].includes(user.role);
+}
 
 const DEVICE_ENUM = z.enum(["desktop", "tablet", "mobile"]);
 
@@ -1198,6 +1209,19 @@ export function registerAdvertisingRoutes(app: Express, deps: AdvertisingRouteDe
         isolateAstroCampaigns: z.boolean().optional(),
         adsenseFallbackEnabled: z.boolean().optional(),
         adsensePublisherId: z.string().max(64).optional(),
+        providerMonetagEnabled: z.boolean().optional(),
+        providerAdsterraEnabled: z.boolean().optional(),
+        providerAdsenseEnabled: z.boolean().optional(),
+        providerCustomEnabled: z.boolean().optional(),
+        monetagBannerEnabled: z.boolean().optional(),
+        monetagNativeEnabled: z.boolean().optional(),
+        monetagInPageEnabled: z.boolean().optional(),
+        monetagPushEnabled: z.boolean().optional(),
+        monetagPopunderEnabled: z.boolean().optional(),
+        monetagVignetteEnabled: z.boolean().optional(),
+        adsterraDisplayBannerEnabled: z.boolean().optional(),
+        adsterraSocialBarEnabled: z.boolean().optional(),
+        adsenseAllFormatsEnabled: z.boolean().optional(),
       })
       .safeParse(req.body);
     if (!parsed.success) return res.status(400).json({ error: "Invalid advertising settings." });
@@ -1223,6 +1247,174 @@ export function registerAdvertisingRoutes(app: Express, deps: AdvertisingRouteDe
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", 'attachment; filename="nationpath-ad-report.csv"');
     res.send(csv);
+  });
+
+  // ==========================================================================
+  // PROVIDER SETTINGS (enable/disable controls)
+  // ==========================================================================
+  const PROVIDER_SETTING_FIELDS = [
+    "providerMonetagEnabled",
+    "providerAdsterraEnabled",
+    "providerAdsenseEnabled",
+    "providerCustomEnabled",
+    "monetagBannerEnabled",
+    "monetagNativeEnabled",
+    "monetagInPageEnabled",
+    "monetagPushEnabled",
+    "monetagPopunderEnabled",
+    "monetagVignetteEnabled",
+    "adsterraDisplayBannerEnabled",
+    "adsterraSocialBarEnabled",
+    "adsenseAllFormatsEnabled",
+  ] as const;
+
+  app.get("/api/admin/advertising/providers", (req, res) => {
+    const staff = requireStaff(req, res);
+    if (!staff) return;
+    const providerSettings: Record<string, boolean> = {};
+    for (const field of PROVIDER_SETTING_FIELDS) {
+      providerSettings[field] = Boolean(store.adSettings[field]);
+    }
+    res.json({ providers: providerSettings });
+  });
+
+  app.put("/api/admin/advertising/providers", (req, res) => {
+    const staff = requireStaff(req, res);
+    if (!staff) return;
+    const parsed = z
+      .object(
+        Object.fromEntries(
+          PROVIDER_SETTING_FIELDS.map((f) => [f, z.boolean().optional()])
+        )
+      )
+      .safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: "Invalid provider settings." });
+    const updates: Partial<AdSystemSettings> = {};
+    for (const field of PROVIDER_SETTING_FIELDS) {
+      if (parsed.data[field] !== undefined) {
+        updates[field as keyof AdSystemSettings] = parsed.data[field];
+      }
+    }
+    Object.assign(store.adSettings, updates);
+    store.addActivity(staff.name, "updated provider settings", JSON.stringify(updates));
+    store.scheduleSupabaseSync();
+    res.json({ providers: store.adSettings });
+  });
+
+  // ==========================================================================
+  // PROVIDER INTEGRATION HEALTH (T6)
+  // ==========================================================================
+  app.get("/api/admin/advertising/providers/health", (req, res) => {
+    const staff = requireStaff(req, res);
+    if (!staff) return;
+    const s = store.adSettings;
+    const health = [
+      {
+        provider: "Monetag",
+        enabled: Boolean(s.providerMonetagEnabled),
+        formats: {
+          banner: Boolean(s.monetagBannerEnabled),
+          native: Boolean(s.monetagNativeEnabled),
+          inPage: Boolean(s.monetagInPageEnabled),
+          push: Boolean(s.monetagPushEnabled),
+          popunder: Boolean(s.monetagPopunderEnabled),
+          vignette: Boolean(s.monetagVignetteEnabled),
+        },
+        scriptConfigured: {
+          push: "https://nap5k.com/tag.min.js",
+          popunder: "https://al5sm.com/tag.min.js",
+        },
+        status: Boolean(s.providerMonetagEnabled) ? "configured" : "disabled",
+        notes: "Push requires user opt-in. Popunder enabled with owner-supplied URL.",
+      },
+      {
+        provider: "Adsterra",
+        enabled: Boolean(s.providerAdsterraEnabled),
+        formats: {
+          displayBanner: Boolean(s.adsterraDisplayBannerEnabled),
+          socialBar: Boolean(s.adsterraSocialBarEnabled),
+        },
+        scriptConfigured: {
+          socialBar: "https://bauval.org/14/efdeefdb863570a3bd379dab6f6e4b8b",
+          nativeBanner: "https://bauval.org/21/a9489abb34d48e27a9fa791a7bb09631",
+          banner728x90: "https://bauval.org/22/5e5946d58e372a05353e22e6aa5077af",
+          banner320x50: "https://bauval.org/22/43aacb7dc59f3599d741774fd1c8987d",
+          banner300x250: "https://bauval.org/22/143823a55004f70f4ec1bddeb06c1977",
+        },
+        status: Boolean(s.providerAdsterraEnabled) ? "configured" : "disabled",
+        notes: "Display banners and social bar enabled per owner policy.",
+      },
+      {
+        provider: "Google AdSense",
+        enabled: Boolean(s.providerAdsenseEnabled),
+        formats: {
+          allFormats: Boolean(s.adsenseAllFormatsEnabled),
+        },
+        scriptConfigured: false,
+        status: "inactive",
+        notes: "Inactive until publisher approval. Script and meta tag removed.",
+      },
+      {
+        provider: "Custom / Direct",
+        enabled: Boolean(s.providerCustomEnabled),
+        formats: { directCampaigns: Boolean(s.providerCustomEnabled) },
+        scriptConfigured: false,
+        status: Boolean(s.providerCustomEnabled) ? "configured" : "disabled",
+        notes: "Serves direct advertiser campaigns via /api/ads/serve.",
+      },
+    ];
+    res.json({ providers: health });
+  });
+
+  // ==========================================================================
+  // PROVIDER REVENUE IMPORT (T7)
+  // ==========================================================================
+  app.post("/api/admin/advertising/revenue/import", (req, res) => {
+    const staff = requireStaff(req, res);
+    if (!staff) return;
+    const parsed = z
+      .object({
+        provider: z.enum(["monetag", "adsterra", "adsense", "custom"]),
+        dateFrom: z.string().datetime(),
+        dateTo: z.string().datetime(),
+        impressions: z.number().int().nonnegative().default(0),
+        clicks: z.number().int().nonnegative().default(0),
+        revenueInr: z.number().nonnegative().default(0),
+        section: z.string().optional(),
+        device: z.string().optional(),
+        sourceFile: z.string().optional(),
+        notes: z.string().optional(),
+      })
+      .safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: "Invalid revenue import payload." });
+    }
+    const { provider, ...rest } = parsed.data;
+    const entry = {
+      id: `rev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      provider,
+      dateFrom: rest.dateFrom,
+      dateTo: rest.dateTo,
+      impressions: rest.impressions,
+      clicks: rest.clicks,
+      revenueInr: rest.revenueInr,
+      section: rest.section || "all",
+      device: rest.device || "all",
+      sourceFile: rest.sourceFile || null,
+      notes: rest.notes || null,
+      importedBy: staff.name,
+      importedAt: new Date().toISOString(),
+    };
+    // Store in ad_daily_stats-style rollups; also keep an import log
+    if (!store.adRevenueImports) store.adRevenueImports = [];
+    store.adRevenueImports.push(entry);
+    store.addActivity(
+      staff.name,
+      `imported ${provider} revenue`,
+      `${rest.dateFrom} to ${rest.dateTo}: ${rest.impressions} imp, ₹${rest.revenueInr}`
+    );
+    store.scheduleSupabaseSync();
+    res.json({ ok: true, entry });
   });
 
   // ==========================================================================

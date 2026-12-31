@@ -1,7 +1,10 @@
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Database,
+  Download,
   ExternalLink,
   FileText,
   Globe,
@@ -1177,20 +1180,47 @@ export function RagKnowledgeDeskModule({
 }
 
 export function AuditLogsAndCommentsModule({
-  auditLogs,
   comments,
   token,
   showToast,
   reload,
 }: {
-  auditLogs: AuditLogEntry[];
   comments: ArticleComment[];
   token: string;
   showToast: (m: string) => void;
   reload: () => Promise<void>;
 }) {
   const [filterText, setFilterText] = useState("");
-  const [actionFilter, setActionFilter] = useState("all");
+  const [resourceFilter, setResourceFilter] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  const [logs, setLogs] = useState<AuditLogEntry[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+
+  const loadLogs = useCallback(async () => {
+    setLoading(true);
+    try {
+      const params = new URLSearchParams({ limit: String(pageSize), page: String(page) });
+      if (filterText.trim()) params.set("q", filterText.trim());
+      if (resourceFilter.trim()) params.set("resourceType", resourceFilter.trim());
+      const res = await fetch(`/api/admin/audit-logs?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error(`Audit logs request failed (${res.status})`);
+      const body = await res.json();
+      setLogs(body.logs ?? []);
+      setTotal(body.total ?? 0);
+    } catch (e: any) {
+      showToast(e?.message || "Failed to load audit logs.");
+    } finally {
+      setLoading(false);
+    }
+  }, [token, page, pageSize, filterText, resourceFilter, showToast]);
+
+  useEffect(() => {
+    void loadLogs();
+  }, [loadLogs]);
 
   const updateCommentStatus = async (id: string, status: ArticleComment["status"]) => {
     const res = await fetch(`/api/admin/comments/${id}`, {
@@ -1204,6 +1234,7 @@ export function AuditLogsAndCommentsModule({
     if (res.ok) {
       showToast(`Comment marked as ${status}.`);
       await reload();
+      await loadLogs();
     }
   };
 
@@ -1215,20 +1246,39 @@ export function AuditLogsAndCommentsModule({
     if (res.ok) {
       showToast("Comment permanently removed.");
       await reload();
+      await loadLogs();
     }
   };
 
-  const actions = ["all", ...Array.from(new Set(auditLogs.map((l) => l.resourceType)))];
-  const filteredLogs = auditLogs.filter((l) => {
-    if (actionFilter !== "all" && l.resourceType !== actionFilter) return false;
-    const q = filterText.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      l.action.toLowerCase().includes(q) ||
-      l.summary.toLowerCase().includes(q) ||
-      l.actorName.toLowerCase().includes(q)
-    );
-  });
+  const exportCsv = async () => {
+    const params = new URLSearchParams({ limit: "500", format: "csv" });
+    if (filterText.trim()) params.set("q", filterText.trim());
+    if (resourceFilter.trim()) params.set("resourceType", resourceFilter.trim());
+    const res = await fetch(`/api/admin/audit-logs?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) {
+      showToast("Audit log export failed.");
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `audit-logs-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast("Audit log export downloaded (up to 500 rows).");
+  };
+
+  const resourceTypes = ["all", ...Array.from(new Set(logs.map((l) => l.resourceType)))];
+  if (resourceFilter && !resourceTypes.includes(resourceFilter)) resourceTypes.push(resourceFilter);
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const start = total === 0 ? 0 : (page - 1) * pageSize + 1;
+  const end = Math.min(page * pageSize, total);
+  const goPage = (next: number) => setPage(Math.min(pageCount, Math.max(1, next)));
 
   return (
     <div className="space-y-6">
@@ -1314,31 +1364,56 @@ export function AuditLogsAndCommentsModule({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold text-[var(--admin-text)]">
-              Platform Security & Editorial Audit Logs ({filteredLogs.length})
+              Platform Security & Editorial Audit Logs ({total})
             </h2>
             <p className="text-xs text-[var(--admin-text-muted)]">
-              Immutable ledger of admin actions, article publications, Supabase cloud syncs, RAG indexing, and role updates.
+              Immutable ledger of admin actions, article publications, RAG indexing, and role updates. Filtered, paginated, and CSV-exportable.
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={filterText}
+                onChange={(e) => setFilterText(e.target.value)}
+                placeholder="Search actor, action, summary..."
+                className="w-[260px] rounded-lg border border-slate-200 py-1.5 pl-8 pr-3 text-xs"
+                aria-label="Search audit logs"
+              />
+            </div>
             <input
-              type="search"
-              value={filterText}
-              onChange={(e) => setFilterText(e.target.value)}
-              placeholder="Search actor, action, summary..."
-              className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs"
+              type="text"
+              value={resourceFilter}
+              onChange={(e) => setResourceFilter(e.target.value)}
+              placeholder="Resource type"
+              className="w-[150px] rounded-lg border border-slate-200 px-3 py-1.5 text-xs"
+              aria-label="Filter by resource type"
             />
             <select
-              value={actionFilter}
-              onChange={(e) => setActionFilter(e.target.value)}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs bg-white"
+              value={pageSize}
+              onChange={(e) => { setPageSize(Number(e.target.value)); setPage(1); }}
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
+              aria-label="Audit log page size"
             >
-              {actions.map((a) => (
-                <option key={a} value={a}>
-                  Resource: {a}
-                </option>
-              ))}
+              <option value={25}>25 per page</option>
+              <option value={50}>50 per page</option>
+              <option value={100}>100 per page</option>
             </select>
+            <button
+              type="button"
+              onClick={() => void loadLogs()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold"
+            >
+              <RefreshCw size={13} /> Refresh
+            </button>
+            <button
+              type="button"
+              onClick={() => void exportCsv()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#163C80] px-3 py-1.5 text-xs font-semibold text-white"
+            >
+              <Download size={13} /> Export CSV
+            </button>
           </div>
         </div>
 
@@ -1354,7 +1429,7 @@ export function AuditLogsAndCommentsModule({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {filteredLogs.map((log) => (
+              {logs.map((log) => (
                 <tr key={log.id} className="hover:bg-slate-50">
                   <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
                     {new Date(log.createdAt).toLocaleString("en-IN")}
@@ -1374,15 +1449,39 @@ export function AuditLogsAndCommentsModule({
                   <td className="py-2.5 px-3 text-slate-700">{log.summary}</td>
                 </tr>
               ))}
-              {filteredLogs.length === 0 && (
+              {logs.length === 0 && (
                 <tr>
                   <td colSpan={5} className="py-8 text-center text-slate-400">
-                    No matching audit events recorded.
+                    {loading ? "Loading audit events…" : "No matching audit events recorded."}
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <p className="text-[11px] text-slate-500">
+            {loading ? "Loading…" : `Showing ${start}–${end} of ${total} events`} · Page {page} of {pageCount}
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => goPage(page - 1)}
+              disabled={page <= 1 || loading}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold disabled:opacity-40"
+            >
+              <ChevronLeft size={13} /> Previous
+            </button>
+            <button
+              type="button"
+              onClick={() => goPage(page + 1)}
+              disabled={page >= pageCount || loading}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold disabled:opacity-40"
+            >
+              Next <ChevronRight size={13} />
+            </button>
+          </div>
         </div>
       </div>
     </div>

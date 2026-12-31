@@ -3,6 +3,15 @@
 // Mounted on /api/admin/team/* by production.ts and testWorker.ts.
 import { D1Database } from "./types";
 import { verifyToken } from "./auth";
+import {
+  serializeAuthor,
+  canAdminEditAuthor,
+  resolveUserRole,
+  EDITORIAL_ROLES,
+  updateAuthorFields,
+  loadAuthorById,
+  cleanAvatarUrl,
+} from "./authorProfile";
 
 const STAFF_ROLES = new Set(["superadmin", "admin", "editor", "reporter"]);
 const EDITOR_PLUS_ROLES = new Set(["superadmin", "admin", "editor"]);
@@ -47,8 +56,8 @@ export async function handleTeamApi(db: D1Database, req: Request, url: URL, path
   const seg3 = parts[3];
   const seg4 = parts[4];
 
-  // GET /api/admin/team — team directory
-  if (parts.length === 3) {
+  // GET /api/admin/team — team directory (editorial roles only)
+  if (parts.length === 3 && parts[2] === "team") {
     if (req.method !== "GET") return json({ error: "method not allowed" }, 405);
     if (!isEditorPlus) return json({ error: "Editorial team access requires editor or above." }, 403);
 
@@ -61,7 +70,10 @@ export async function handleTeamApi(db: D1Database, req: Request, url: URL, path
 
     let where = "WHERE 1=1";
     const params: unknown[] = [];
-    if (roleFilter) { where += " AND u.role=?"; params.push(roleFilter); }
+    const editorialRoleFilter = ["superadmin", "admin", "editor", "reporter"].includes(roleFilter ?? "");
+    if (roleFilter && !editorialRoleFilter) { where += " AND 0"; }
+    else if (roleFilter) { where += " AND u.role=?"; params.push(roleFilter); }
+    else { where += " AND u.role IN ('superadmin','admin','editor','reporter')"; }
     if (statusFilter === "active") { where += " AND u.is_active=1"; }
     else if (statusFilter === "inactive") { where += " AND (u.is_active=0 OR u.is_active IS NULL)"; }
     if (search) { where += " AND (u.name LIKE ? OR u.email LIKE ?)"; params.push(`%${search}%`, `%${search}%`); }
@@ -277,6 +289,10 @@ export async function handleTeamApi(db: D1Database, req: Request, url: URL, path
       const u = await db.prepare("SELECT id, name FROM users WHERE id=?").bind(String(body.userId)).first<any>();
       if (!u) return bad("userId not found");
       userId = String(u.id);
+      if (resolved.role === "admin") {
+        const targetRole = await resolveUserRole(db, userId);
+        if (!EDITORIAL_ROLES.has(String(targetRole || ""))) return json({ error: "Admins can only create authorized editorial profiles" }, 403);
+      }
     }
 
     let slug = typeof body.slug === "string" && body.slug.trim() ? body.slug.trim() : "";
@@ -295,14 +311,23 @@ export async function handleTeamApi(db: D1Database, req: Request, url: URL, path
     const now = new Date().toISOString();
     const designation = typeof body.designation === "string" ? body.designation.slice(0, 120) : null;
     const bio = typeof body.bio === "string" ? body.bio : null;
+    const expertise = typeof body.expertise === "string" ? body.expertise.slice(0, 500) : null;
+    const location = typeof body.location === "string" ? body.location.slice(0, 200) : null;
+    let socialLinks: string | null = null;
+    if (body.socialLinks !== undefined || body.social_links !== undefined) {
+      const raw = body.socialLinks ?? body.social_links;
+      if (raw !== null && raw !== undefined) {
+        try { socialLinks = typeof raw === "string" ? raw : JSON.stringify(raw); } catch { return bad("socialLinks must be a JSON object"); }
+      }
+    }
     const beat = typeof body.beat === "string" ? body.beat.slice(0, 80) : null;
-    const avatar = typeof body.avatar === "string" ? body.avatar : null;
-    const publicProfile = body.publicProfile !== undefined ? Boolean(body.publicProfile) : true;
+    const avatar = body.avatar === undefined ? null : cleanAvatarUrl(body.avatar);
+    const publicProfile = body.publicProfile === true;
 
     await db.prepare(
-      `INSERT INTO authors (id, user_id, name, slug, designation, bio, beat, avatar, is_active, public_profile, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
-    ).bind(id, userId, name, slug, designation, bio, beat, avatar, publicProfile ? 1 : 0, now, now).run();
+      `INSERT INTO authors (id, user_id, name, slug, designation, bio, avatar, beat, is_active, public_profile, expertise, location, social_links, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`
+    ).bind(id, userId, name, slug, designation, bio, avatar, beat, publicProfile ? 1 : 0, expertise, location, socialLinks, now, now).run();
 
     await db.prepare(
       "INSERT INTO audit_logs (id, actor_id, actor_name, actor_role, action, resource_type, resource_id, summary, metadata, created_at) VALUES (?,?,?,?,?,?,?,?,NULL,?)"
@@ -314,13 +339,13 @@ export async function handleTeamApi(db: D1Database, req: Request, url: URL, path
       now
     ).run();
 
-    return json({ author: { id, userId, name, slug, designation, bio, beat, avatar, publicProfile } }, 201);
+    return json({ author: serializeAuthor(await loadAuthorById(db, id)) }, 201);
   }
 
   // GET /api/admin/authors/:id — author profile (editor+). Read-only for editors/admins.
   if (parts.length === 4 && seg3 && req.method === "GET" && !seg4) {
     if (!isEditorPlus) return json({ error: "Editorial author access requires editor or above." }, 403);
-    const author = await db.prepare("SELECT id, legacy_mongo_id, user_id, name, slug, designation, bio, beat, avatar, is_active, public_profile, created_at, updated_at FROM authors WHERE id=?").bind(seg3).first<any>();
+    const author = await loadAuthorById(db, seg3);
     if (!author) return notFound("author not found");
     // Article counts by canonical author id (and users.id fallback).
     const articleRows = await db.prepare(
@@ -339,11 +364,7 @@ export async function handleTeamApi(db: D1Database, req: Request, url: URL, path
     }
     return json({
       author: {
-        id: author.id, legacyMongoId: author.legacy_mongo_id, userId: author.user_id, name: author.name, slug: author.slug,
-        designation: author.designation, bio: author.bio, beat: author.beat, avatar: author.avatar,
-        isActive: author.is_active !== 0 && author.is_active !== false,
-        publicProfile: author.public_profile === 1 || author.public_profile === true,
-        createdAt: author.created_at, updatedAt: author.updated_at,
+        ...serializeAuthor(author),
         articleCounts: countsByStatus, publishedCount: published, draftCount: draft, pendingCount: pending, lifetimeViews,
       },
     });
@@ -352,42 +373,30 @@ export async function handleTeamApi(db: D1Database, req: Request, url: URL, path
   // PUT /api/admin/authors/:id — update author profile fields (admin+ only) with audit log.
   if (parts.length === 4 && seg3 && req.method === "PUT" && !seg4) {
     if (!isAdminPlus) return json({ error: "Author profile editing requires admin or superadmin." }, 403);
-    const target = await db.prepare("SELECT id, name, slug, designation, bio, beat, avatar, public_profile FROM authors WHERE id=?").bind(seg3).first<any>();
+    const target = await loadAuthorById(db, seg3);
     if (!target) return notFound("author not found");
+    const targetRole = await resolveUserRole(db, target.user_id);
+    if (!canAdminEditAuthor(resolved.role, target.user_id, targetRole)) return json({ error: "Admins can only manage authorized editorial profiles" }, 403);
 
     let body: any;
     try { body = await req.json().catch(() => null); } catch { return bad("invalid json"); }
     if (!body) return bad("json body required");
 
-    // Allowed mutable profile fields (never id/name/slug/auth identity).
-    const updates: string[] = [];
-    const vals: unknown[] = [];
-    const set = (col: string, val: unknown) => { updates.push(`${col}=?`); vals.push(val); };
-
-    if (body.designation !== undefined) { if (body.designation !== null && typeof body.designation !== "string") return bad("designation must be string or null"); set("designation", body.designation); }
-    if (body.bio !== undefined) { if (body.bio !== null && typeof body.bio !== "string") return bad("bio must be string or null"); set("bio", body.bio); }
-    if (body.beat !== undefined) { if (body.beat !== null && typeof body.beat !== "string") return bad("beat must be string or null"); set("beat", body.beat); }
-    if (body.avatar !== undefined) { if (body.avatar !== null && typeof body.avatar !== "string") return bad("avatar must be string or null"); set("avatar", body.avatar); }
-    if (body.publicProfile !== undefined) { if (typeof body.publicProfile !== "boolean") return bad("publicProfile boolean required"); set("public_profile", body.publicProfile ? 1 : 0); }
-
-    if (updates.length === 0) return bad("no updatable fields provided");
+    const updated = await updateAuthorFields(db, seg3, body, { allowIdentity: false });
+    if (!updated) return bad("no updatable fields provided");
 
     const now = new Date().toISOString();
-    updates.push("updated_at=?"); vals.push(now);
-    vals.push(seg3);
-    await db.prepare(`UPDATE authors SET ${updates.join(",")} WHERE id=?`).bind(...vals).run();
-
-    // Audit log (admin profile editing).
-    const summary = `Author profile updated: ${updates.filter((u) => u !== "updated_at=?" && !u.endsWith("=?")).map((u) => u.split("=")[0]).join(", ")}.`;
     await db.prepare(
       "INSERT INTO audit_logs (id, actor_id, actor_name, actor_role, action, resource_type, resource_id, summary, metadata, created_at) VALUES (?,?,?,?,?,?,?,?,NULL,?)"
     ).bind(
       "audit-" + crypto.randomUUID(),
       resolved.userId, resolved.userName, resolved.role,
-      "author.profile_update", "author", seg3, summary, now
+      "author.profile_update", "author", seg3,
+      `Author profile updated: ${updated.name}.`,
+      now
     ).run();
 
-    return json({ author: { id: seg3, designation: body.designation ?? target.designation, bio: body.bio ?? target.bio, beat: body.beat ?? target.beat, avatar: body.avatar ?? target.avatar, publicProfile: body.publicProfile ?? (target.public_profile === 1) } });
+    return json({ author: serializeAuthor(updated) });
   }
 
   // PATCH /api/admin/authors/:id/visibility — toggle public profile visibility (admin+ only)
@@ -396,8 +405,10 @@ export async function handleTeamApi(db: D1Database, req: Request, url: URL, path
     if (!isAdminPlus) return json({ error: "Author visibility changes require admin or superadmin." }, 403);
 
     const authorId = parts[3];
-    const target = await db.prepare("SELECT id, name, slug, public_profile FROM authors WHERE id=?").bind(authorId).first<any>();
+    const target = await loadAuthorById(db, authorId);
     if (!target) return notFound("author not found");
+    const targetRole = await resolveUserRole(db, target.user_id);
+    if (!canAdminEditAuthor(resolved.role, target.user_id, targetRole)) return json({ error: "Admins can only manage authorized editorial profiles" }, 403);
 
     let body: any;
     try { body = await req.json().catch(() => null); } catch { return bad("invalid json"); }
@@ -423,7 +434,7 @@ export async function handleTeamApi(db: D1Database, req: Request, url: URL, path
       )
       .run();
 
-    return json({ author: { id: authorId, name: target.name, slug: target.slug, publicProfile } });
+    return json({ author: serializeAuthor(await loadAuthorById(db, authorId)) });
   }
 
   return notFound();

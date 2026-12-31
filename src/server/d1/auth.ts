@@ -444,8 +444,11 @@ export async function handleAuthApi(db: D1Database, request: Request, url: URL, 
     const body = (await request.json().catch(() => null)) as any;
     const email = String(body?.email || "").toLowerCase().trim();
     if (!email) return json({ error: "Email required." }, 400);
-    const row = await db.prepare("SELECT id FROM users WHERE email=?").bind(email).first<any>();
-    if (!row) return json({ message: "If an account exists, a reset code was issued." }, 200);
+    const row = await db.prepare("SELECT id, role FROM users WHERE email=?").bind(email).first<any>();
+    // Editorial team members must never receive email-based password resets.
+    const EDITORIAL_ROLES = new Set(["superadmin", "admin", "editor", "reporter"]);
+    const isEditorial = row ? EDITORIAL_ROLES.has(String(row.role || "").toLowerCase()) : false;
+    if (!row || isEditorial) return json({ message: "If an account exists, a reset code was issued." }, 200);
     const token = crypto.randomBytes(16).toString("hex");
     const expires = new Date(Date.now() + 15 * 60 * 1000).toISOString();
     await db
@@ -475,6 +478,34 @@ export async function handleAuthApi(db: D1Database, request: Request, url: URL, 
       .run();
     await db.prepare("UPDATE password_reset_tokens SET used_at=? WHERE id=?").bind(new Date().toISOString(), reset.id).run().catch(() => undefined);
     return json({ success: true, message: "Password reset complete. Sign in with your new password." }, 200);
+  }
+
+  // /api/auth/change-password — self-service password change (requires session)
+  if (path === "/api/auth/change-password" && request.method === "POST") {
+    const body = (await request.json().catch(() => null)) as any;
+    const currentPassword = String(body?.currentPassword || "");
+    const newPassword = String(body?.newPassword || "");
+    const confirmPassword = String(body?.confirmPassword || "");
+    if (!currentPassword || !newPassword || !confirmPassword) return json({ error: "Current password, new password and confirmation required." }, 400);
+    if (newPassword.length < 8) return json({ error: "Password must be at least 8 characters." }, 400);
+    if (newPassword !== confirmPassword) return json({ error: "New password confirmation does not match." }, 400);
+    // Verify session
+    const authHeader = request.headers.get("authorization") || "";
+    const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7) : "";
+    if (!token) return json({ error: "Authentication required." }, 401);
+    let sessionRow: any = null;
+    try {
+      const payload = verifyToken(token, secret);
+      if (payload && payload.sub) {
+        sessionRow = await db.prepare("SELECT id, email, password_hash FROM users WHERE id=?").bind(payload.sub).first<any>();
+      }
+    } catch { /* invalid token */ }
+    if (!sessionRow || !sessionRow.password_hash) return json({ error: "Authentication required." }, 401);
+    if (!verifyPassword(currentPassword, String(sessionRow.password_hash))) return json({ error: "Current password is incorrect." }, 400);
+    const newHash = hashPassword(newPassword);
+    const now = new Date().toISOString();
+    await db.prepare("UPDATE users SET password_hash=?, updated_at=? WHERE id=?").bind(newHash, now, sessionRow.id).run();
+    return json({ success: true, message: "Password changed successfully. Please sign in again." }, 200);
   }
 
   return null;

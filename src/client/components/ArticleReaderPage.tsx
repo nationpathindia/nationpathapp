@@ -915,7 +915,13 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
             className="mb-4"
           />
           <div className="flex flex-wrap items-center gap-2 text-xs text-[#5f6368]">
-            <span>{article.authorName || "NationPath Editorial Desk"}</span>
+            {article.authorSlug ? (
+              <a href={`/authors/${article.authorSlug}`} className="text-[#163C80] hover:underline font-medium">
+                {article.authorName || "NationPath Editorial Desk"}
+              </a>
+            ) : (
+              <span>{article.authorName || "NationPath Editorial Desk"}</span>
+            )}
             <span aria-hidden="true">·</span>
             <span>
               {safeDate(article.publishedAt)?.toLocaleDateString("en-IN", {
@@ -966,23 +972,47 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
           {/* AUTHOR DESK CARD & DIRECT SOCIAL SHARE BAR */}
           <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#E7DFD2] bg-white px-4 py-3">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-full bg-[#163C80] text-white font-bold text-sm flex items-center justify-center shrink-0">
-                {(article.authorName || "NP")
-                  .split(/\s+/)
-                  .slice(0, 2)
-                  .map((p) => p[0])
-                  .join("")
-                  .toUpperCase()}
-              </div>
-              <div>
-                <div className="flex items-center gap-1.5 text-xs font-bold text-[#111111]">
-                  <span>{article.authorName || "NationPath Editorial Desk"}</span>
-                  <ShieldCheck size={13} className="text-[#15803D]" />
-                </div>
-                <p className="text-[11px] text-[#5f6368]">
-                  Published {safeDate(article.publishedAt)?.toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}
-                </p>
-              </div>
+              {article.authorSlug ? (
+                <a href={`/authors/${article.authorSlug}`} className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-full bg-[#163C80] text-white font-bold text-sm flex items-center justify-center shrink-0">
+                    {(article.authorName || "NP")
+                      .split(/\s+/)
+                      .slice(0, 2)
+                      .map((p) => p[0])
+                      .join("")
+                      .toUpperCase()}
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#111111]">
+                      <span>{article.authorName || "NationPath Editorial Desk"}</span>
+                      <ShieldCheck size={13} className="text-[#15803D]" />
+                    </div>
+                    <p className="text-[11px] text-[#5f6368]">
+                      Published {safeDate(article.publishedAt)?.toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}
+                    </p>
+                  </div>
+                </a>
+              ) : (
+                <>
+                  <div className="w-10 h-10 rounded-full bg-[#163C80] text-white font-bold text-sm flex items-center justify-center shrink-0">
+                    {(article.authorName || "NP")
+                      .split(/\s+/)
+                      .slice(0, 2)
+                      .map((p) => p[0])
+                      .join("")
+                      .toUpperCase()}
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#111111]">
+                      <span>{article.authorName || "NationPath Editorial Desk"}</span>
+                      <ShieldCheck size={13} className="text-[#15803D]" />
+                    </div>
+                    <p className="text-[11px] text-[#5f6368]">
+                      Published {safeDate(article.publishedAt)?.toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}
+                    </p>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </header>
@@ -1184,6 +1214,13 @@ export function ArticleReaderPage({ slug }: { slug: string }) {
 
         {/* SOURCE DESK — publication-grade source transparency */}
         <ArticleSourceDesk sourceDesk={article.sourceDesk} />
+
+        {/* EDITORIAL DESK — desk attribution separate from author */}
+        {article.deskName && (
+          <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#5f6368] mt-2 mb-1">
+            Editorial Desk: {article.deskName}
+          </div>
+        )}
 
         {/* FAQ — publication-quality accessible accordion for new and historical articles (ABSOLUTELY LAST) */}
         <ArticleFaq items={article.faqItems || []} />

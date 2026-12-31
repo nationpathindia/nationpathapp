@@ -6,6 +6,8 @@
 import { D1Repository } from "./repository";
 import { ArticlesRepository } from "./repositories/articles";
 import { CategoriesRepository } from "./repositories/categories";
+import { SubcategoriesRepository } from "./repositories/subcategories";
+import { EditorialDesksRepository } from "./repositories/editorialDesks";
 import { UsersRepository } from "./repositories/users";
 import { PollsRepository } from "./repositories/polls";
 import { ElectionsRepository, toPublicElection } from "./repositories/elections";
@@ -22,11 +24,26 @@ import { ScheduledPublishingRepository } from "./repositories/scheduledPublishin
 import { computeScheduledPublishUpdates, toScheduledPublishArticle } from "../scheduledPublish";
 import { toSqliteTimestamp, toJsonText } from "./convert";
 
-import { verifyToken, adminClaimed } from "./auth";
+import { verifyToken, adminClaimed, hashPassword } from "./auth";
+import { evaluatePasswordResetPolicy, normalizePasswordResetSupport, passwordResetAuditMetadata } from "../passwordPolicy";
 import { slugify } from "../articleIntegrity";
 import { validateAnalyticsEvent, hashVisitorIdentifiers, identityFromHeaders, deviceClassFromUA, referrerHostFromHeader, shouldCaptureEvent } from "../analyticsEvents";
 import { ANALYTICS_MODULES } from "../analyticsEvents";
 import { calculateReadingTime } from "../../shared/utils/readingTime";
+import {
+  serializeAuthor,
+  serializeUser,
+  loadAuthorByUserId,
+  loadAuthorById,
+  createAuthorForUser,
+  updateAuthorFields,
+  canAdminEditAuthor,
+  EDITORIAL_ROLES,
+  resolveUserRole,
+  parseSocialLinks,
+  cleanText as cleanTextLocal,
+  ownAuthorCreateInput,
+} from "./authorProfile";
 import { ANALYTICS_RANGES, analyticsWindow, istDateKey, type AnalyticsRange } from "../analyticsReporting";
 
 const OG_IMAGE_RE = /<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["'][^>]*>/i;
@@ -323,6 +340,17 @@ async function requireEditorPlus(
   return false;
 }
 
+function profilePasswordChangedAt(profile: unknown): number {
+  let p: unknown = profile;
+  if (typeof p === "string") {
+    try { p = JSON.parse(p); } catch { return NaN; }
+  }
+  const obj = p && typeof p === "object" ? (p as Record<string, unknown>) : {};
+  const raw = obj.password_changed_at ? String(obj.password_changed_at) : "";
+  const ts = raw ? Date.parse(raw) : NaN;
+  return Number.isNaN(ts) ? NaN : ts;
+}
+
 async function getSessionUser(
   db: D1Database,
   req: Request,
@@ -331,18 +359,24 @@ async function getSessionUser(
   sessionSecret = "",
 ): Promise<{ id: string; name: string; role: string } | null> {
   const raw = getAdminToken(req, url);
-  if (!raw.startsWith("Bearer ")) return null;
-  const bare = raw.slice(7);
-  if (adminExpected && bare === adminExpected) return { id: "admin-token", name: "Admin", role: "admin" };
-  if (!sessionSecret) return null;
-  const decoded = verifyToken(bare, sessionSecret);
-  if (!decoded?.sub) return null;
-  const row = await db
-    .prepare("SELECT id, name, role FROM users WHERE id=? OR legacy_mongo_id=? LIMIT 1")
-    .bind(decoded.sub, decoded.sub)
-    .first<any>();
-  if (!row) return null;
-  return { id: row.id, name: row.name ?? "Admin", role: row.role ?? "admin" };
+  if (!raw) return null;
+  if (raw.startsWith("Bearer ")) {
+    const bare = raw.slice(7);
+    if (adminExpected && bare === adminExpected) return { id: "admin-token", name: "Admin", role: "admin" };
+    if (!sessionSecret) return null;
+    const decoded = verifyToken(bare, sessionSecret);
+    if (!decoded?.sub) return null;
+    const row = await db
+      .prepare("SELECT id, name, role, profile FROM users WHERE id=? OR legacy_mongo_id=? LIMIT 1")
+      .bind(decoded.sub, decoded.sub)
+      .first<any>();
+    if (!row) return null;
+    const changedAt = profilePasswordChangedAt(row.profile);
+    if (!Number.isNaN(changedAt) && (typeof decoded.iat !== "number" || decoded.iat < changedAt)) return null;
+    return { id: row.id, name: row.name ?? "Admin", role: row.role ?? "admin" };
+  }
+  if (adminExpected && raw === adminExpected) return { id: "admin-token", name: "Admin", role: "admin" };
+  return null;
 }
 
 async function auditEvent(
@@ -351,15 +385,79 @@ async function auditEvent(
   action: string,
   resourceType: string,
   resourceId: string,
-  summary: string
+  summary: string,
+  metadata?: Record<string, unknown>
 ): Promise<void> {
   if (!actor) return;
   await db
     .prepare(
-      "INSERT INTO audit_logs (id, actor_id, actor_name, actor_role, action, resource_type, resource_id, summary, metadata, created_at) VALUES (?,?,?,?,?,?,?,?,NULL,?)"
+      "INSERT INTO audit_logs (id, actor_id, actor_name, actor_role, action, resource_type, resource_id, summary, metadata, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)"
     )
-    .bind("audit-" + crypto.randomUUID(), actor.id, actor.name, actor.role, action, resourceType, resourceId, summary, new Date().toISOString())
+    .bind("audit-" + crypto.randomUUID(), actor.id, actor.name, actor.role, action, resourceType, resourceId, summary, metadata ? JSON.stringify(metadata) : null, new Date().toISOString())
     .run();
+}
+
+async function getSessionUserRow(
+  db: D1Database,
+  req: Request,
+  url: URL,
+  adminExpected: string,
+  sessionSecret = "",
+): Promise<any> {
+  const raw = getAdminToken(req, url);
+  if (!raw || !raw.startsWith("Bearer ")) return null;
+  const bare = raw.slice(7);
+  if (adminExpected && bare === adminExpected) return null; // shared admin token is not a user session
+  const decoded = verifyToken(bare, sessionSecret);
+  if (!decoded?.sub) return null;
+  const row = await db
+    .prepare("SELECT id,name,email,mobile,avatar,role,subscription_tier,subscription_expires_at,profile,is_active,created_at,updated_at FROM users WHERE id=? OR legacy_mongo_id=? LIMIT 1")
+    .bind(decoded.sub, decoded.sub)
+    .first<any>();
+  if (!row || row.is_active === 0 || row.is_active === false) return null;
+  const changedAt = profilePasswordChangedAt(row.profile);
+  if (!Number.isNaN(changedAt) && (typeof decoded.iat !== "number" || decoded.iat < changedAt)) return null;
+  return row;
+}
+
+function r2Binding(env: any): any {
+  return env?.R2 ?? env?.BUCKET ?? (globalThis as any).R2 ?? null;
+}
+
+function r2PublicBase(env: any): string {
+  const explicit = env?.R2_PUBLIC_URL;
+  if (typeof explicit === "string" && explicit.trim()) return explicit.replace(/\/+$/, "");
+  return "https://media.nationpathindia.com";
+}
+
+function r2KeyFromUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    if (u.hostname === "media.nationpathindia.com") return u.pathname.replace(/^\/+/, "");
+    if (u.pathname.startsWith("/api/media/serve/")) return decodeURIComponent(u.pathname.slice("/api/media/serve/".length));
+  } catch {
+    // relative/non-URL values are not R2 keys
+  }
+  return null;
+}
+
+async function deleteR2Object(r2: any, url: string | null | undefined): Promise<void> {
+  const key = r2KeyFromUrl(url);
+  if (!key || !r2 || typeof r2.delete !== "function") return;
+  try {
+    await r2.delete(key);
+  } catch {
+    // best effort: the DB clear is authoritative
+  }
+}
+
+function dataUrlToBuffer(dataUrl: string): Uint8Array {
+  const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
 
 async function mapArticleCreateBody(body: any, id: string, slug: string): Promise<any> {
@@ -382,6 +480,7 @@ async function mapArticleCreateBody(body: any, id: string, slug: string): Promis
     excerpt,
     category_id: body.categoryId ?? null,
     subcategory_id: body.subcategoryId ?? null,
+    desk_id: body.deskId ?? null,
     author_id: body.authorId ?? null,
     author_name: body.authorName ?? null,
     language: body.language ?? "en",
@@ -494,6 +593,7 @@ export async function handleArticlesApi(db: D1Database, req: Request, url: URL, 
       const row = await repo.getById(id);
       if (!row) return notFound("article not found");
       const catMap = new Map((await new CategoriesRepository(db as any).list() ?? []).map((c: any) => [c.id, c]));
+      const subMap = new Map((await new SubcategoriesRepository(db as any).list() ?? []).map((s: any) => [s.id, s]));
       const camel = (k: string) => k.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
       const parseJson = (v: any, fallback: any): any => {
         if (v === null || v === undefined) return fallback;
@@ -517,6 +617,7 @@ export async function handleArticlesApi(db: D1Database, req: Request, url: URL, 
       o.publishedAt = cleanTimestamp(row.published_at ?? row.created_at ?? null);
       o.views = row.views ?? 0;
       o.category = row.category_id ? catMap.get(row.category_id) ?? null : null;
+      o.subcategory = row.subcategory_id ? subMap.get(row.subcategory_id) ?? null : null;
       return json(o);
     }
     if (req.method === "PATCH" || req.method === "PUT") {
@@ -582,16 +683,19 @@ export async function handleArticlesApi(db: D1Database, req: Request, url: URL, 
       const limit = Math.min(Number(url.searchParams.get("limit") ?? 50) || 50, 100);
       const rows = await repo.listPublished(limit);
       const catMap = new Map((await new CategoriesRepository(db as any).list() ?? []).map((c: any) => [c.id, c]));
+      const subMap = new Map((await new SubcategoriesRepository(db as any).list() ?? []).map((s: any) => [s.id, s]));
       const camel = (k: string) => k.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
       const articles = rows.map((r: any) => {
         const cat = r.category_id ? catMap.get(r.category_id) : null;
-      const o: any = {};
-      for (const [k, v] of Object.entries(r)) o[camel(k)] = v;
-      o.publishedAt = cleanTimestamp(r.published_at ?? r.created_at ?? null);
-      o.views = r.views ?? 0;
-      o.primaryImage = r.primary_image ?? null;
+        const sub = r.subcategory_id ? subMap.get(r.subcategory_id) : null;
+        const o: any = {};
+        for (const [k, v] of Object.entries(r)) o[camel(k)] = v;
+        o.publishedAt = cleanTimestamp(r.published_at ?? r.created_at ?? null);
+        o.views = r.views ?? 0;
+        o.primaryImage = r.primary_image ?? null;
         o.readingTime = r.reading_time ?? 0;
         o.category = cat ? { id: cat.id, name: cat.name, slug: cat.slug, color: cat.color } : null;
+        o.subcategory = sub ? { id: sub.id, name: sub.name, slug: sub.slug } : null;
       if (r.images) { try { o.images = JSON.parse(r.images); } catch { o.images = []; } }
       if (!Array.isArray(o.images)) o.images = o.images ? [o.images] : [];
       if (r.tags) { try { o.tags = JSON.parse(r.tags); } catch { o.tags = r.tags ? [r.tags] : []; } }
@@ -1708,8 +1812,83 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       if (req.method === "POST") {
         const body = await req.json().catch(() => null);
         if (!body) return bad("invalid body");
-        await repo.upsert(body);
-        return json({ ok: true });
+        if (!body.name || !String(body.name).trim()) return bad("name is required");
+        body.id = body.id || crypto.randomUUID();
+        body.slug = body.slug || slugify(body.name);
+        body.status = body.status ?? "active";
+        body.priority = body.priority ?? 0;
+        try { await repo.upsert(body); } catch (e: any) { return bad(e.message || "upsert failed"); }
+        return json({ ok: true, category: await repo.get(body.id) });
+      }
+      if (req.method === "PATCH" && parts[3]) {
+        const body = await req.json().catch(() => null);
+        if (!body) return bad("invalid body");
+        if (body.slug) body.slug = slugify(body.slug);
+        try { await repo.upsert({ ...body, id: parts[3] }); } catch (e: any) { return bad(e.message || "upsert failed"); }
+        return json({ ok: true, category: await repo.get(parts[3]) });
+      }
+      if (req.method === "DELETE" && parts[3]) {
+        const changes = await repo.remove(parts[3]);
+        return json({ deleted: parts[3], changes });
+      }
+    }
+    // /api/admin/subcategories - subcategories CRUD
+    if (sub === "subcategories") {
+      if (!await requireAdmin(db, getAdminToken(req, url), adminExpected, sessionSecret)) return json({ error: "forbidden" }, 403);
+      const repo = new SubcategoriesRepository(db as any);
+      if (req.method === "GET") {
+        const categoryId = url.searchParams.get("category_id") ?? undefined;
+        return json({ subcategories: await repo.list(categoryId) ?? [] });
+      }
+      if (req.method === "POST") {
+        const body = await req.json().catch(() => null);
+        if (!body) return bad("invalid body");
+        if (!body.name || !String(body.name).trim()) return bad("name is required");
+        const categoryId = body.category_id ?? body.categoryId;
+        if (!categoryId) return bad("category_id is required");
+        body.id = body.id || crypto.randomUUID();
+        body.slug = body.slug || slugify(body.name);
+        body.status = body.status ?? "active";
+        body.priority = body.priority ?? 0;
+        body.category_id = categoryId;
+        delete body.categoryId;
+        try { await repo.upsert(body); } catch (e: any) { return bad(e.message || "upsert failed"); }
+        return json({ ok: true, subcategory: await repo.get(body.id) });
+      }
+      if (req.method === "PATCH" && parts[3]) {
+        const body = await req.json().catch(() => null);
+        if (!body) return bad("invalid body");
+        if (body.slug) body.slug = slugify(body.slug);
+        if (body.categoryId) { body.category_id = body.categoryId; delete body.categoryId; }
+        try { await repo.upsert({ ...body, id: parts[3] }); } catch (e: any) { return bad(e.message || "upsert failed"); }
+        return json({ ok: true, subcategory: await repo.get(parts[3]) });
+      }
+      if (req.method === "DELETE" && parts[3]) {
+        const changes = await repo.remove(parts[3]);
+        return json({ deleted: parts[3], changes });
+      }
+    }
+    // /api/admin/editorial-desks - editorial desks CRUD
+    if (sub === "editorial-desks") {
+      if (!await requireAdmin(db, getAdminToken(req, url), adminExpected, sessionSecret)) return json({ error: "forbidden" }, 403);
+      const repo = new EditorialDesksRepository(db as any);
+      if (req.method === "GET") return json({ desks: await repo.list() ?? [] });
+      if (req.method === "POST") {
+        const body = await req.json().catch(() => null);
+        if (!body) return bad("invalid body");
+        if (!body.name || !String(body.name).trim()) return bad("name is required");
+        body.id = body.id || crypto.randomUUID();
+        body.slug = body.slug || slugify(body.name);
+        body.status = body.status ?? "active";
+        try { await repo.upsert(body); } catch (e: any) { return bad(e.message || "upsert failed"); }
+        return json({ ok: true, desk: await repo.get(body.id) });
+      }
+      if (req.method === "PATCH" && parts[3]) {
+        const body = await req.json().catch(() => null);
+        if (!body) return bad("invalid body");
+        if (body.slug) body.slug = slugify(body.slug);
+        try { await repo.upsert({ ...body, id: parts[3] }); } catch (e: any) { return bad(e.message || "upsert failed"); }
+        return json({ ok: true, desk: await repo.get(parts[3]) });
       }
       if (req.method === "DELETE" && parts[3]) {
         const changes = await repo.remove(parts[3]);
@@ -1858,8 +2037,191 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
     // /api/admin/users
     if (sub === "users") {
       if (!await requireAdmin(db, getAdminToken(req, url), adminExpected, sessionSecret)) return json({ error: "forbidden" }, 403);
+// Admin-managed password change: PATCH /api/admin/users/:id/password
+      if (parts[4] === "password" && req.method === "PATCH") {
+        const targetId = parts[3];
+        if (!targetId) return json({ error: "user id required" }, 400);
+        const body = await req.json().catch(() => null);
+        const newPassword = String(body?.newPassword || body?.password || "");
+        if (!newPassword || newPassword.length < 8) return json({ error: "Password must be at least 8 characters." }, 400);
+        const actor = await getSessionUser(db, req, url, adminExpected, sessionSecret);
+        if (!actor) return json({ error: "Authentication required." }, 401);
+        const support = normalizePasswordResetSupport(body?.supportRequest);
+        const target = await db
+          .prepare("SELECT id, email, role, profile FROM users WHERE id=?")
+          .bind(targetId)
+          .first<any>();
+        if (!target) return json({ error: "User not found." }, 404);
+        const decision = evaluatePasswordResetPolicy(actor.role, target.role, support);
+        if (!decision.ok) return json({ error: decision.error }, decision.status);
+        const hash = hashPassword(newPassword);
+        const now = new Date().toISOString();
+        let existingProfile: Record<string, unknown> = {};
+        if (typeof target.profile === "string") {
+          try { existingProfile = JSON.parse(target.profile) || {}; } catch { existingProfile = {}; }
+        } else if (target.profile && typeof target.profile === "object") {
+          existingProfile = target.profile as Record<string, unknown>;
+        }
+        const updatedProfile = { ...existingProfile, password_changed_at: now };
+        await db
+          .prepare("UPDATE users SET password_hash=?, profile=?, updated_at=? WHERE id=?")
+          .bind(hash, JSON.stringify(updatedProfile), now, targetId)
+          .run();
+        // Audit log with the real actor, target role, reset type and support reference.
+        await auditEvent(
+          db,
+          actor,
+          "user.password_changed_by_admin",
+          "user",
+          targetId,
+          `${actor.role === "superadmin" ? "Superadmin" : "Admin"} changed password for ${target.email ?? targetId} (${target.role}) via ${decision.resetType}${support ? ` [support ${support.reference}]` : ""}`,
+          passwordResetAuditMetadata(target.role, decision.resetType, support)
+        );
+        return json({ success: true, message: "Password changed successfully. User must sign in again." });
+      }
       const repo = new UsersRepository(db as any);
-      return json({ users: await repo.all("SELECT id,email,name,role,is_active,created_at FROM users ORDER BY created_at DESC") ?? [] });
+      return json({ users: await repo.all("SELECT id,email,name,role,is_active,created_at,subscription_tier,avatar FROM users ORDER BY created_at DESC") ?? [] });
+    }
+    // /api/admin/authors — list/link/create author profiles for team users
+    if (sub === "authors") {
+      const rawToken = getAdminToken(req, url);
+      const isAdminToken = !!(adminExpected && (rawToken === adminExpected || (rawToken?.startsWith("Bearer ") && rawToken.slice(7) === adminExpected)));
+      const actor = await getSessionUserRow(db, req, url, adminExpected, sessionSecret);
+      const actorRole = isAdminToken ? "superadmin" : actor?.role ?? null;
+      const privilegedActor = isAdminToken
+        ? { id: "admin-token", name: "Admin", role: "superadmin" as const }
+        : actor;
+      const requireAdminActor = async () => {
+        if (!actorRole || (actorRole !== "superadmin" && actorRole !== "admin")) return false;
+        return true;
+      };
+
+      if (req.method === "GET") {
+        // Editor+ can read a single profile; list/link lookups remain admin+.
+        if (parts.length === 4 && parts[3]) {
+          if (!await requireEditorPlus(db, rawToken, adminExpected, sessionSecret)) return json({ error: "forbidden" }, 403);
+          const author = await loadAuthorById(db, parts[3]);
+          if (!author) return notFound("author not found");
+          const published = await db
+            .prepare("SELECT COUNT(*) AS c FROM articles WHERE COALESCE(is_deleted,0) != 1 AND status IN ('approved','published') AND (author_id=? OR author_name=?)")
+            .bind(author.id, author.name)
+            .first<{ c: number }>();
+          return json({ author: serializeAuthor(author), articleCount: published?.c ?? 0 });
+        }
+        if (!await requireAdmin(db, rawToken, adminExpected, sessionSecret)) return json({ error: "forbidden" }, 403);
+        const userId = url.searchParams.get("user_id");
+        if (userId) {
+          const row = await db
+            .prepare("SELECT id,legacy_mongo_id,user_id,name,slug,designation,bio,avatar,beat,is_active,public_profile,expertise,location,social_links,created_at,updated_at FROM authors WHERE user_id=? LIMIT 1")
+            .bind(userId)
+            .first();
+          return json({ author: row || null });
+        }
+        const rows = await db
+          .prepare("SELECT id,legacy_mongo_id,user_id,name,slug,designation,bio,avatar,beat,is_active,public_profile,expertise,location,social_links,created_at,updated_at FROM authors ORDER BY created_at DESC")
+          .all();
+        return json({ authors: rows.results ?? [] });
+      }
+
+      if (req.method === "POST") {
+        if (!await requireAdminActor()) return json({ error: "forbidden" }, 403);
+        const body = await req.json().catch(() => null);
+        if (!body || !body.name) return json({ error: "name required" }, 400);
+        // Admin may create profiles only for editorial/org principals; superadmin any.
+        if (body.userId && actorRole !== "superadmin") {
+          const targetRole = await resolveUserRole(db, body.userId);
+          if (!EDITORIAL_ROLES.has(String(targetRole || ""))) return json({ error: "Admins can only link/create authorized editorial profiles" }, 403);
+        }
+        if (body.userId) {
+          const existing = await db.prepare("SELECT id FROM authors WHERE user_id=? LIMIT 1").bind(body.userId).first();
+          if (existing) return json({ error: "Author profile already exists for this user" }, 409);
+        }
+        if (body.slug) {
+          const slugExists = await db.prepare("SELECT id FROM authors WHERE slug=? LIMIT 1").bind(body.slug).first();
+          if (slugExists) return json({ error: "Slug already in use" }, 409);
+        }
+        const now = new Date().toISOString();
+        const author = await createAuthorForUser(db, body.userId || null, {
+          id: body.id,
+          name: body.name,
+          slug: body.slug || undefined,
+          userId: body.userId || null,
+          designation: body.designation ?? null,
+          bio: body.bio ?? null,
+          expertise: body.expertise ?? null,
+          location: body.location ?? null,
+          socialLinks: body.socialLinks ?? body.social_links ?? null,
+          avatar: body.avatar ?? null,
+          beat: body.beat ?? null,
+          publicProfile: body.publicProfile === true,
+          isActive: body.isActive !== false,
+          fallbackName: body.name,
+          defaultPublicProfile: body.publicProfile === true,
+        } as any);
+        await auditEvent(db, privilegedActor, "author.profile_created", "author", author.id, `Created author profile ${author.name} (${author.slug})`, { userId: author.userId });
+        return json({ ok: true, author: serializeAuthor(author) }, 201);
+      }
+
+      if (req.method === "PATCH" && parts.length === 5 && parts[4] === "visibility") {
+        if (!await requireAdminActor()) return json({ error: "forbidden" }, 403);
+        const authorId = parts[3];
+        const body = await req.json().catch(() => null);
+        if (!body || typeof body.publicProfile !== "boolean") return json({ error: "publicProfile boolean required" }, 400);
+        const target = await loadAuthorById(db, authorId);
+        if (!target) return notFound("author not found");
+        const targetRole = await resolveUserRole(db, target.user_id);
+        if (!canAdminEditAuthor(actorRole, target.user_id, targetRole)) return json({ error: "Admins can only manage authorized editorial profiles" }, 403);
+        await db.prepare("UPDATE authors SET public_profile=?, updated_at=? WHERE id=?").bind(body.publicProfile ? 1 : 0, new Date().toISOString(), authorId).run();
+        await auditEvent(db, privilegedActor, "author.visibility_toggled", "author", authorId, `${privilegedActor.role === "superadmin" ? "Superadmin" : "Admin"} toggled public profile for ${target.name}`, { publicProfile: body.publicProfile });
+        return json({ ok: true, author: serializeAuthor(await loadAuthorById(db, authorId)) });
+      }
+
+      if (req.method === "PATCH" || req.method === "PUT") {
+        if (!await requireAdminActor()) return json({ error: "forbidden" }, 403);
+        const authorId = parts[3];
+        if (!authorId) return json({ error: "author id required" }, 400);
+        const body = await req.json().catch(() => null);
+        if (!body) return json({ error: "invalid body" }, 400);
+        const target = await loadAuthorById(db, authorId);
+        if (!target) return notFound("author not found");
+        const targetRole = await resolveUserRole(db, target.user_id);
+        if (!canAdminEditAuthor(actorRole, target.user_id, targetRole)) return json({ error: "Admins can only manage authorized editorial profiles" }, 403);
+        if (body.slug !== undefined && body.slug !== target.slug) {
+          const dup = await db.prepare("SELECT id FROM authors WHERE slug=? AND id!=? LIMIT 1").bind(body.slug, authorId).first();
+          if (dup) return json({ error: "Slug already in use" }, 409);
+        }
+        if (body.userId !== undefined && body.userId !== target.user_id && body.userId) {
+          const dup = await db.prepare("SELECT id FROM authors WHERE user_id=? AND id!=? LIMIT 1").bind(body.userId, authorId).first();
+          if (dup) return json({ error: "Author profile already exists for this user" }, 409);
+        }
+        const updated = await updateAuthorFields(db, authorId, body, { allowIdentity: true });
+        if (!updated) return json({ error: "no updatable fields provided" }, 400);
+        await auditEvent(db, privilegedActor, "author.profile_updated", "author", authorId, `${privilegedActor.role === "superadmin" ? "Superadmin" : "Admin"} updated ${updated.name}`, {
+          designation: updated.designation, expertise: updated.expertise, location: updated.location,
+          socialLinks: updated.socialLinks, publicProfile: updated.publicProfile,
+        });
+        return json({ ok: true, author: serializeAuthor(updated) });
+      }
+
+      if (req.method === "DELETE") {
+        if (!await requireAdminActor()) return json({ error: "forbidden" }, 403);
+        const authorId = parts[3];
+        if (!authorId) return json({ error: "author id required" }, 400);
+        const target = await loadAuthorById(db, authorId);
+        if (!target) return notFound("author not found");
+        const targetRole = await resolveUserRole(db, target.user_id);
+        if (!canAdminEditAuthor(actorRole, target.user_id, targetRole)) return json({ error: "Admins can only manage authorized editorial profiles" }, 403);
+        const linkedArticles = await db
+          .prepare("SELECT COUNT(*) AS c FROM articles WHERE COALESCE(is_deleted,0) != 1 AND status IN ('approved','published') AND (author_id=? OR author_name=?)")
+          .bind(target.id, target.name)
+          .first<{ c: number }>();
+        if ((linkedArticles?.c ?? 0) > 0) return json({ error: "Cannot delete an author with published/approved articles; attribution must be preserved" }, 409);
+        await db.prepare("DELETE FROM authors WHERE id=?").bind(authorId).run();
+        await auditEvent(db, privilegedActor, "author.profile_deleted", "author", authorId, `Deleted author profile ${target.name}`);
+        return json({ ok: true });
+      }
+
+      return json({ error: "method not allowed" }, 405);
     }
     // /api/admin/polls
     if (sub === "polls") {
@@ -2177,7 +2539,15 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
 
     const rows = await articleRepo.listPublished(limit);
     const categories = await categoryRepo.list() ?? [];
-    const subcategories = (await db.prepare("SELECT id,legacy_mongo_id,category_id,name,slug,description,status,priority,created_at FROM subcategories ORDER BY name").all()).results ?? [];
+    const subcategoryRows = (await db.prepare("SELECT id,legacy_mongo_id,category_id,name,slug,description,status,priority,created_at FROM subcategories ORDER BY name").all()).results ?? [];
+    const subcategories = subcategoryRows.map((s: any) => {
+      const o: any = {};
+      for (const [k, v] of Object.entries(s)) o[k.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase())] = v;
+      o.categoryId = s.category_id ?? null;
+      o.legacyMongoId = s.legacy_mongo_id ?? null;
+      o.createdAt = s.created_at ?? null;
+      return o;
+    });
     const polls = await pollRepo.list?.() ?? [];
     const stories = await storyRepo.list?.() ?? [];
     const liveEvents = await liveRepo.list?.() ?? [];
@@ -2185,9 +2555,11 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
 
     // Map category info into articles (camelCase for frontend)
     const catMap = new Map(categories.map((c: any) => [c.id, c]));
+    const subMap = new Map(subcategories.map((s: any) => [s.id, s]));
     const camel = (k: string) => k.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
     const articles = rows.map((r: any) => {
       const cat = r.category_id ? catMap.get(r.category_id) : null;
+      const sub = r.subcategory_id ? subMap.get(r.subcategory_id) : null;
       const o: any = {};
       for (const [k, v] of Object.entries(r)) o[camel(k)] = v;
       o.publishedAt = cleanTimestamp(r.published_at ?? r.created_at ?? null);
@@ -2196,6 +2568,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       o.primaryImage = r.primary_image ?? null;
       o.readingTime = r.reading_time ?? 0;
       o.category = cat ? { id: cat.id, name: cat.name, slug: cat.slug, color: cat.color } : null;
+      o.subcategory = sub ? { id: sub.id, name: sub.name, slug: sub.slug } : null;
       if (r.images) { try { o.images = JSON.parse(r.images); } catch { o.images = []; } }
       if (!Array.isArray(o.images)) o.images = o.images ? [o.images] : [];
       return o;
@@ -2203,9 +2576,10 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
 
     // Calculate total approved count (not just page size)
     const bootstrapCounts = await cached("bootstrap-counts", async () => {
-      const [totalResult, catCountRows] = await Promise.all([
+      const [totalResult, catCountRows, subCountRows] = await Promise.all([
         db.prepare("SELECT COUNT(*) AS c FROM articles WHERE status IN ('approved','published') AND is_deleted = 0").first<{ c: number }>(),
         db.prepare("SELECT category_id, COUNT(*) AS c FROM articles WHERE status IN ('approved','published') AND is_deleted = 0 GROUP BY category_id").all(),
+        db.prepare("SELECT subcategory_id, COUNT(*) AS c FROM articles WHERE status IN ('approved','published') AND is_deleted = 0 GROUP BY subcategory_id").all(),
       ]);
       const counts: Record<string, number> = {};
       for (const r of (catCountRows.results as any[]) ?? []) {
@@ -2214,16 +2588,26 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
           if (cat) counts[cat.slug] = (counts[cat.slug] ?? 0) + r.c;
         }
       }
-      return { totalApprovedCount: totalResult?.c ?? 0, categoryCounts: counts };
+      const subCounts: Record<string, number> = {};
+      const subMap = new Map((await db.prepare("SELECT id, slug FROM subcategories").all()).results.map((s: any) => [s.id, s]));
+      for (const r of (subCountRows.results as any[]) ?? []) {
+        if (r.subcategory_id) {
+          const sub = subMap.get(r.subcategory_id);
+          if (sub) subCounts[sub.slug] = (subCounts[sub.slug] ?? 0) + r.c;
+        }
+      }
+      return { totalApprovedCount: totalResult?.c ?? 0, categoryCounts: counts, subcategoryCounts: subCounts };
     });
     const totalApprovedCount = bootstrapCounts.totalApprovedCount;
     const categoryCounts = bootstrapCounts.categoryCounts;
+    const subcategoryCounts = bootstrapCounts.subcategoryCounts;
 
     const editorials = articles.filter((a: any) => a.isEditorial || a.isEditorsPick).slice(0, 6);
     const breakingTicker = articles.filter((a: any) => a.breaking || a.flash).slice(0, 10);
     const mostReadRows = await db.prepare("SELECT id,legacy_mongo_id,title,slug,excerpt,category_id,subcategory_id,author_id,primary_image,primary_image_alt,images,breaking,flash,featured,is_editorial,is_astrology,is_deleted,is_editors_pick,is_live,homepage_priority,breaking_priority,status,published_at,scheduled_at,views,likes,shares,insightful,important,surprising,concerning,short_brief,reading_time,meta_title,meta_description,canonical_url,created_at,updated_at,language,author_name,no_index,seo_keywords,is_premium FROM articles WHERE status IN ('approved','published') AND COALESCE(is_deleted,0) != 1 ORDER BY views DESC LIMIT 5").all();
     const mostRead = (mostReadRows.results as any[] ?? []).map((r: any) => {
       const cat = r.category_id ? catMap.get(r.category_id) : null;
+      const sub = r.subcategory_id ? subMap.get(r.subcategory_id) : null;
       const o: any = {};
       for (const [k, v] of Object.entries(r)) o[camel(k)] = v;
       o.publishedAt = r.published_at ?? r.created_at ?? null;
@@ -2231,6 +2615,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       o.primaryImage = r.primary_image ?? null;
       o.readingTime = r.reading_time ?? 0;
       o.category = cat ? { id: cat.id, name: cat.name, slug: cat.slug, color: cat.color } : null;
+      o.subcategory = sub ? { id: sub.id, name: sub.name, slug: sub.slug } : null;
       return o;
     });
 
@@ -2241,6 +2626,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       categories,
       subcategories,
       categoryCounts,
+      subcategoryCounts,
       totalApprovedCount,
       adminClaimed: adminClaimedFlag,
       breakingTicker,
@@ -2251,7 +2637,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       pollArchive: polls.filter((p: any) => p.status !== "active"),
       ads: [],
       stories,
-      topics: (await db.prepare("SELECT id,name,slug,article_count,is_trending,created_at FROM topics ORDER BY name").all()).results ?? [],
+      topics: ((await db.prepare("SELECT id,name,slug,article_count,is_trending,created_at FROM topics ORDER BY name").all()).results ?? []).map((r: any) => { const o: any = {}; for (const [k, v] of Object.entries(r)) o[camel(k)] = v; o.isTrending = Boolean(r.is_trending); return o; }),
       magazines,
     });
   }
@@ -2262,6 +2648,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
     const limit = Math.min(60, Math.max(1, Number(url.searchParams.get("limit")) || 10));
     const offset = (page - 1) * limit;
     const categorySlug = (url.searchParams.get("category") || "").trim().toLowerCase();
+    const subSlug = (url.searchParams.get("subcategory") || "").trim().toLowerCase();
     const sortMode = (url.searchParams.get("sort") || "latest").trim().toLowerCase();
 
     let sql = "SELECT id,legacy_mongo_id,title,slug,excerpt,category_id,subcategory_id,author_id,primary_image,primary_image_alt,images,breaking,flash,featured,is_editorial,is_astrology,is_deleted,is_editors_pick,is_live,homepage_priority,breaking_priority,status,published_at,scheduled_at,views,likes,shares,insightful,important,surprising,concerning,short_brief,reading_time,meta_title,meta_description,canonical_url,created_at,updated_at,language,author_name,no_index,seo_keywords,is_premium FROM articles WHERE status IN ('approved','published') AND COALESCE(is_deleted,0) != 1";
@@ -2275,6 +2662,10 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       const cat = await db.prepare("SELECT id FROM categories WHERE slug=?").bind(categorySlug).first<{ id: string }>();
       if (cat) { sql += " AND category_id=?"; params.push(cat.id); }
     }
+    if (subSlug) {
+      const sub = await db.prepare("SELECT id, category_id FROM subcategories WHERE slug=?").bind(subSlug).first<{ id: string; category_id: string }>();
+      if (sub) { sql += " AND subcategory_id=?"; params.push(sub.id); }
+    }
     sql += sortMode === "views" || sortMode === "most_read"
       ? " ORDER BY views DESC, REPLACE(published_at, '\"', '') DESC"
       : " ORDER BY COALESCE(REPLACE(published_at, '\"', ''), REPLACE(created_at, '\"', '')) DESC";
@@ -2282,10 +2673,12 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
     params.push(limit, offset);
 
     const rows = (await db.prepare(sql).bind(...params).all()).results ?? [];
-    const catMap = new Map((await db.prepare("SELECT id FROM categories").all()).results.map((c: any) => [c.id, c]));
+    const catMap = new Map((await db.prepare("SELECT id, name, slug, color FROM categories").all()).results.map((c: any) => [c.id, c]));
+    const subMap = new Map((await db.prepare("SELECT id, name, slug, category_id FROM subcategories").all()).results.map((s: any) => [s.id, s]));
     const camel = (k: string) => k.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
     const articles = rows.map((r: any) => {
       const cat = r.category_id ? catMap.get(r.category_id) : null;
+      const sub = r.subcategory_id ? subMap.get(r.subcategory_id) : null;
       const o: any = {};
       for (const [k, v] of Object.entries(r)) o[camel(k)] = v;
       o.publishedAt = r.published_at ?? r.created_at ?? null;
@@ -2293,14 +2686,30 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       o.primaryImage = r.primary_image ?? null;
       o.readingTime = r.reading_time ?? 0;
       o.category = cat ? { id: cat.id, name: cat.name, slug: cat.slug, color: cat.color } : null;
+      o.subcategory = sub ? { id: sub.id, name: sub.name, slug: sub.slug } : null;
       if (r.images) { try { o.images = JSON.parse(r.images); } catch { o.images = []; } }
       if (!Array.isArray(o.images)) o.images = o.images ? [o.images] : [];
       return o;
     });
 
-    const totalResult = await db.prepare("SELECT COUNT(*) AS c FROM articles WHERE status IN ('approved','published') AND COALESCE(is_deleted,0) != 1").bind().first<{ c: number }>();
+    const countParams: any[] = [];
+    let countSql = "SELECT COUNT(*) AS c FROM articles WHERE status IN ('approved','published') AND COALESCE(is_deleted,0) != 1";
+    if (q) {
+      countSql += " AND (LOWER(title) LIKE ? OR LOWER(excerpt) LIKE ? OR LOWER(content) LIKE ?)";
+      const like = `%${q}%`;
+      countParams.push(like, like, like);
+    }
+    if (categorySlug) {
+      const cat = await db.prepare("SELECT id FROM categories WHERE slug=?").bind(categorySlug).first<{ id: string }>();
+      if (cat) { countSql += " AND category_id=?"; countParams.push(cat.id); }
+    }
+    if (subSlug) {
+      const sub = await db.prepare("SELECT id FROM subcategories WHERE slug=?").bind(subSlug).first<{ id: string }>();
+      if (sub) { countSql += " AND subcategory_id=?"; countParams.push(sub.id); }
+    }
+    const totalResult = await db.prepare(countSql).bind(...countParams).first<{ c: number }>();
     const total = totalResult?.c ?? articles.length;
-    return json({ articles, total, count: articles.length });
+    return json({ articles, total, count: articles.length, totalPages: Math.max(1, Math.ceil(total / limit)), hasMore: page < Math.max(1, Math.ceil(total / limit)) });
   }
   // /api/news/articles/:id/comments — list + submit comments (D1 test worker)
   if (kind === "news" && parts[2] === "articles" && parts[3] && parts[4] === "comments") {
@@ -2353,6 +2762,8 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
     if (!["approved", "published"].includes(row.status)) return notFound("Article not found.");
     if (row.is_deleted === 1) return notFound("Article not found.");
     const cat = row.category_id ? await db.prepare("SELECT id, name, slug, color FROM categories WHERE id=?").bind(row.category_id).first<any>() : null;
+    const sub = row.subcategory_id ? await db.prepare("SELECT id, name, slug FROM subcategories WHERE id=?").bind(row.subcategory_id).first<any>() : null;
+    const desk = row.desk_id ? await db.prepare("SELECT id, name, slug, status FROM editorial_desks WHERE id=?").bind(row.desk_id).first<any>() : null;
     const camel = (k: string) => k.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
     const o: any = {};
     for (const [k, v] of Object.entries(row)) o[camel(k)] = v;
@@ -2390,6 +2801,14 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       const authorRow = await db.prepare("SELECT slug FROM authors WHERE id=? OR user_id=? LIMIT 1").bind(row.author_id, row.author_id).first<{ slug: string }>();
       if (authorRow) o.authorSlug = authorRow.slug;
     }
+    // Include editorial desk name and slug for public display (separate from author).
+    if (desk && desk.status === "active") {
+      o.deskName = desk.name;
+      o.deskSlug = desk.slug;
+    } else {
+      o.deskName = null;
+      o.deskSlug = null;
+    }
     return json({ article: o, views });
   }
 
@@ -2399,13 +2818,15 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
     const limit = Math.min(60, Math.max(1, Number(url.searchParams.get("limit")) || 20));
     const offset = (page - 1) * limit;
     const rows = await db.prepare(
-      "SELECT id, legacy_mongo_id, user_id, name, slug, designation, bio, beat, avatar, is_active, public_profile, created_at, updated_at FROM authors WHERE is_active=1 AND public_profile=1 ORDER BY name ASC LIMIT ? OFFSET ?"
+      "SELECT id, legacy_mongo_id, user_id, name, slug, designation, bio, beat, avatar, is_active, public_profile, expertise, location, social_links, created_at, updated_at FROM authors WHERE is_active=1 AND public_profile=1 ORDER BY name ASC LIMIT ? OFFSET ?"
     ).bind(String(limit), String(offset)).all<any>();
     const totalRow = await db.prepare("SELECT COUNT(*) AS c FROM authors WHERE is_active=1 AND public_profile=1").first<{ c: number }>();
     const total = totalRow?.c ?? 0;
     const authors = (rows.results ?? []).map((a: any) => ({
       id: a.id, name: a.name, slug: a.slug, designation: a.designation, bio: a.bio, beat: a.beat,
       avatar: a.avatar, userId: a.user_id, createdAt: a.created_at,
+      expertise: a.expertise ?? null, location: a.location ?? null,
+      socialLinks: parseSocialLinks(a.social_links),
     }));
     return json({ authors, total, count: authors.length, page, limit });
   }
@@ -2414,7 +2835,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
   if (kind === "news" && parts[2] === "authors" && parts[3]) {
     const slug = decodeURIComponent(parts[3]);
     const author = await db.prepare(
-      "SELECT id, legacy_mongo_id, user_id, name, slug, designation, bio, beat, avatar, is_active, public_profile, created_at, updated_at FROM authors WHERE slug=? AND is_active=1 AND public_profile=1 LIMIT 1"
+      "SELECT id, legacy_mongo_id, user_id, name, slug, designation, bio, beat, avatar, is_active, public_profile, expertise, location, social_links, created_at, updated_at FROM authors WHERE slug=? AND is_active=1 AND public_profile=1 LIMIT 1"
     ).bind(slug).first<any>();
     if (!author) return notFound("Author not found.");
 
@@ -2444,9 +2865,187 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
         id: author.id, name: author.name, slug: author.slug, designation: author.designation,
         bio: author.bio, beat: author.beat, avatar: author.avatar, userId: author.user_id,
         createdAt: author.created_at, articleCount: total,
+        expertise: author.expertise ?? null, location: author.location ?? null,
+        socialLinks: parseSocialLinks(author.social_links),
       },
       articles, total, count: articles.length, page, limit,
     });
+  }
+
+  // /api/profile — self-service user + linked author profile (any authenticated role)
+  if (parts.length === 2 && parts[1] === "profile") {
+    const self = await getSessionUserRow(db, req, url, adminExpected, sessionSecret);
+    if (!self) return json({ error: "Unauthorized" }, 401);
+
+    if (req.method === "GET") {
+      const author = await loadAuthorByUserId(db, self.id);
+      return json({ user: serializeUser(self), author: serializeAuthor(author) });
+    }
+
+    if (req.method === "PATCH") {
+      const body = await req.json().catch(() => null);
+      if (!body || typeof body !== "object") return bad("invalid body");
+
+      const userSets: string[] = [];
+      const userVals: unknown[] = [];
+      if (body.name !== undefined) userSets.push("name=?"), userVals.push(cleanTextLocal(body.name, 120, "name", false));
+      if (body.mobile !== undefined) userSets.push("mobile=?"), userVals.push(cleanTextLocal(body.mobile, 30, "mobile"));
+      if (body.avatar !== undefined) userSets.push("avatar=?"), userVals.push(cleanAvatarUrl(body.avatar));
+
+      let author: any = body.author === undefined ? await loadAuthorByUserId(db, self.id) : null;
+      if (body.author !== undefined) {
+        if (body.author === null) return bad("author cannot be detached from your account");
+        const input = body.author;
+        if (!input || typeof input !== "object") return bad("author must be an object");
+        const existing = await loadAuthorByUserId(db, self.id);
+        const wantCreate = body.createAuthor === true || input.createAuthor === true;
+        if (!existing && !wantCreate) {
+          return json(
+            { error: "No author profile is linked to your account. Use createAuthor: true to create one.", code: "AUTHORS_PROFILE_REQUIRED" },
+            409
+          );
+        }
+        if (!existing) {
+          author = await createAuthorForUser(db, self.id, {
+            ...ownAuthorCreateInput(input),
+            fallbackName: self.name,
+            defaultPublicProfile: input.publicProfile === true || body.publicProfile === true,
+          });
+        } else {
+          author = await updateAuthorFields(db, existing.id, input, { allowIdentity: false });
+          if (!author) return bad("no updatable author fields provided");
+        }
+      }
+
+      if (userSets.length > 0) {
+        userSets.push("updated_at=?");
+        userVals.push(new Date().toISOString());
+        await db.prepare(`UPDATE users SET ${userSets.join(",")} WHERE id=?`).bind(...userVals, self.id).run();
+      }
+
+      const freshUser = await db
+        .prepare("SELECT id,name,email,mobile,avatar,role,subscription_tier,subscription_expires_at,profile,is_active,created_at,updated_at FROM users WHERE id=?")
+        .bind(self.id)
+        .first<any>();
+      const freshAuthor = author ? await loadAuthorByUserId(db, self.id) : null;
+      return json({ user: serializeUser(freshUser), author: serializeAuthor(freshAuthor) });
+    }
+
+    return json({ error: "method not allowed" }, 405);
+  }
+
+  // /api/author/me — self-service author profile create/read/update (any authenticated role)
+  if (parts.length === 3 && parts[1] === "author" && parts[2] === "me") {
+    const self = await getSessionUserRow(db, req, url, adminExpected, sessionSecret);
+    if (!self) return json({ error: "Unauthorized" }, 401);
+
+    if (req.method === "GET") {
+      return json({ author: serializeAuthor(await loadAuthorByUserId(db, self.id)) });
+    }
+
+    if (req.method === "POST") {
+      const body = await req.json().catch(() => null);
+      if (!body || typeof body !== "object") return bad("invalid body");
+      if (await loadAuthorByUserId(db, self.id)) return json({ error: "Author profile already exists" }, 409);
+      const author = await createAuthorForUser(db, self.id, {
+        ...ownAuthorCreateInput(body),
+        fallbackName: self.name,
+        defaultPublicProfile: body.publicProfile === true,
+      });
+      return json({ author: serializeAuthor(author) }, 201);
+    }
+
+    if (req.method === "PUT") {
+      const body = await req.json().catch(() => null);
+      if (!body || typeof body !== "object") return bad("invalid body");
+      const existing = await loadAuthorByUserId(db, self.id);
+      if (!existing) return json({ error: "No author profile linked", code: "AUTHORS_PROFILE_REQUIRED" }, 409);
+      const updated = await updateAuthorFields(db, existing.id, body, { allowIdentity: false });
+      if (!updated) return bad("no updatable author fields provided");
+      return json({ author: serializeAuthor(updated) });
+    }
+
+    return json({ error: "method not allowed" }, 405);
+  }
+
+  // /api/profile/avatar — upload/replace/remove avatar via the existing R2 media library
+  if (parts.length === 3 && parts[1] === "profile" && parts[2] === "avatar") {
+    const self = await getSessionUserRow(db, req, url, adminExpected, sessionSecret);
+    if (!self) return json({ error: "Unauthorized" }, 401);
+    const r2 = r2Binding(env);
+    if (!r2 || typeof r2.put !== "function") return json({ error: "R2 media storage binding is not available." }, 500);
+
+    if (req.method === "POST") {
+      try {
+        let dataUrl: string | null = null;
+        const contentType = req.headers.get("content-type") || "";
+        if (contentType.includes("multipart/form-data")) {
+          const form = await req.formData().catch(() => null);
+          const file = form?.get("file");
+          if (file && typeof (file as any).arrayBuffer === "function") {
+            const bytes = new Uint8Array(await (file as File).arrayBuffer());
+            let binary = "";
+            const chunk = 0x8000;
+            for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + chunk, bytes.length)));
+            dataUrl = `data:${(file as File).type || "application/octet-stream"};base64,${btoa(binary)}`;
+          } else if (form?.get("avatar") && typeof form.get("avatar") === "string") {
+            dataUrl = String(form.get("avatar"));
+          }
+        } else {
+          const body = await req.json().catch(() => null);
+          dataUrl = body?.avatar ?? body?.dataUrl ?? null;
+        }
+        if (typeof dataUrl !== "string" || !/^data:image\/(png|jpe?g|webp);base64,/i.test(dataUrl)) {
+          return bad("valid PNG, JPEG or WEBP image data required");
+        }
+        let buffer: Uint8Array;
+        try {
+          buffer = dataUrlToBuffer(dataUrl);
+        } catch {
+          return bad("invalid image data");
+        }
+        if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) return bad("image must be between 1 byte and 5MB");
+        const mimeMatch = dataUrl.match(/^data:(image\/[a-z0-9+.-]+);/i);
+        const mime = mimeMatch ? mimeMatch[1] : "image/png";
+        const ext = mime.split("/")[1]?.replace("jpeg", "jpg") || "png";
+        const filename = `profiles/${Date.now()}-${crypto.randomUUID().slice(0, 12)}.${ext}`;
+        const uploaded = await r2.put(filename, buffer, { httpMetadata: { contentType: mime } });
+        if (!uploaded) return json({ error: "R2 object upload returned no confirmation." }, 500);
+        const url = `${r2PublicBase(env)}/${filename}`;
+        const nowIso = new Date().toISOString();
+        const oldAvatar = self.avatar ?? (await loadAuthorByUserId(db, self.id))?.avatar ?? null;
+        await db.prepare("UPDATE users SET avatar=?, updated_at=? WHERE id=?").bind(url, nowIso, self.id).run();
+        const linked = await loadAuthorByUserId(db, self.id);
+        if (linked) await db.prepare("UPDATE authors SET avatar=?, updated_at=? WHERE id=?").bind(url, nowIso, linked.id).run();
+        if (oldAvatar && oldAvatar !== url) await deleteR2Object(r2, oldAvatar);
+        const freshUser = await db
+          .prepare("SELECT id,name,email,mobile,avatar,role,subscription_tier,subscription_expires_at,profile,is_active,created_at,updated_at FROM users WHERE id=?")
+          .bind(self.id)
+          .first<any>();
+        return json({ user: serializeUser(freshUser), author: serializeAuthor(await loadAuthorByUserId(db, self.id)), url });
+      } catch (err) {
+        console.error("avatar upload failed", err);
+        return json({ error: "Avatar upload failed." }, 500);
+      }
+    }
+
+    if (req.method === "DELETE") {
+      const linked = await loadAuthorByUserId(db, self.id);
+      const oldUserAvatar = self.avatar ?? null;
+      const oldAuthorAvatar = linked?.avatar ?? null;
+      await deleteR2Object(r2, oldUserAvatar);
+      await deleteR2Object(r2, oldAuthorAvatar);
+      const nowIso = new Date().toISOString();
+      await db.prepare("UPDATE users SET avatar=NULL, updated_at=? WHERE id=?").bind(nowIso, self.id).run();
+      if (linked) await db.prepare("UPDATE authors SET avatar=NULL, updated_at=? WHERE id=?").bind(nowIso, linked.id).run();
+      const freshUser = await db
+        .prepare("SELECT id,name,email,mobile,avatar,role,subscription_tier,subscription_expires_at,profile,is_active,created_at,updated_at FROM users WHERE id=?")
+        .bind(self.id)
+        .first<any>();
+      return json({ user: serializeUser(freshUser), author: serializeAuthor(await loadAuthorByUserId(db, self.id)) });
+    }
+
+    return json({ error: "method not allowed" }, 405);
   }
 
   return json({ error: "Not found." }, 404);

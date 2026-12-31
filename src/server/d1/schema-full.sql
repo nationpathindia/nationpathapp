@@ -402,6 +402,10 @@ CREATE TABLE IF NOT EXISTS authors (
   avatar TEXT,
   beat TEXT,
   is_active INTEGER NOT NULL,
+  public_profile INTEGER NOT NULL DEFAULT 0,
+  expertise TEXT,
+  location TEXT,
+  social_links TEXT,
   source_payload TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -1227,3 +1231,54 @@ CREATE INDEX IF NOT EXISTS idx_webhook_events_provider_event_type ON webhook_eve
 CREATE UNIQUE INDEX IF NOT EXISTS webhook_events_pkey ON webhook_events  (id);
 CREATE UNIQUE INDEX IF NOT EXISTS zodiac_horoscopes_pkey ON zodiac_horoscopes  (id);
 CREATE UNIQUE INDEX IF NOT EXISTS zodiac_horoscopes_slug_key ON zodiac_horoscopes  (slug);
+
+-- Editorial assignments & feedback (Newsroom / Reporter Workspace — D1)
+CREATE TABLE IF NOT EXISTS editorial_assignments (
+  id TEXT NOT NULL PRIMARY KEY,
+  article_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  reporter_id TEXT NOT NULL,
+  reporter_name TEXT,
+  editor_id TEXT NOT NULL,
+  editor_name TEXT,
+  priority TEXT NOT NULL DEFAULT 'normal',
+  deadline TEXT,
+  status TEXT NOT NULL DEFAULT 'open',
+  notes TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  completed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_editorial_assignments_reporter ON editorial_assignments(reporter_id, status);
+CREATE INDEX IF NOT EXISTS idx_editorial_assignments_article ON editorial_assignments(article_id);
+CREATE INDEX IF NOT EXISTS idx_editorial_assignments_deadline ON editorial_assignments(deadline);
+CREATE INDEX IF NOT EXISTS idx_editorial_assignments_status ON editorial_assignments(status);
+
+CREATE TABLE IF NOT EXISTS editorial_feedback (
+  id TEXT NOT NULL PRIMARY KEY,
+  assignment_id TEXT NOT NULL,
+  article_id TEXT NOT NULL,
+  reporter_id TEXT NOT NULL,
+  editor_id TEXT NOT NULL,
+  editor_name TEXT,
+  kind TEXT NOT NULL DEFAULT 'correction',
+  body TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_editorial_feedback_assignment ON editorial_feedback(assignment_id, created_at DESC);
+
+-- Admin notifications inbox (P0 remediation: functional dashboard bell + inbox broadcast)
+CREATE TABLE IF NOT EXISTS notifications (
+  id TEXT NOT NULL PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  body TEXT,
+  link TEXT,
+  type TEXT NOT NULL DEFAULT 'admin',
+  read INTEGER NOT NULL DEFAULT 0,
+  actor_id TEXT,
+  actor_name TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notifications_user_read ON notifications(user_id, read, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_created ON notifications(created_at DESC);

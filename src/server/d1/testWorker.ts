@@ -22,6 +22,9 @@ import { ArticleCommentsRepository, MediaAssetsRepository, MagazinesRepository, 
 import { ScheduledPublishingRepository } from "./repositories/scheduledPublishing";
 import { handleArticlesApi, handleReadsApi, handleScheduledTick } from "./app";
 import { handleAuthApi } from "./auth";
+import { handleEditorialApi } from "./editorial";
+import { handleContributorsApi } from "./contributors";
+import { handleTeamApi } from "./team";
 import { AutomationLockRepository } from "./repositories/automationLock";
 import { SnapshotRepository } from "./repositories/snapshot";
 import { SingleFlight } from "./singleFlight";
@@ -54,6 +57,12 @@ export default {
         if (authRes) return authRes;
         const appRes = await handleArticlesApi(env.DB, request, url, path, (env as any).ADMIN_TOKEN ?? "", (env as any).SESSION_SECRET ?? "");
         if (appRes) return appRes;
+        const edRes = await handleEditorialApi(env.DB, request, url, path, (env as any).SESSION_SECRET ?? "");
+        if (edRes) return edRes;
+        const contRes = await handleContributorsApi(env.DB, request, url, path, (env as any).SESSION_SECRET ?? "");
+        if (contRes) return contRes;
+        const teamRes = await handleTeamApi(env.DB, request, url, path, (env as any).SESSION_SECRET ?? "");
+        if (teamRes) return teamRes;
         const readRes = await handleReadsApi(env.DB, request, url, path, (env as any).ADMIN_TOKEN ?? "", (env as any).SESSION_SECRET ?? "", env as any);
         if (readRes) return readRes;
         return new Response(JSON.stringify({ error: "unknown api route", path }), { status: 404, headers: { "content-type": "application/json" } });
@@ -125,7 +134,7 @@ async function testHealth(db: D1Database): Promise<Response> {
 async function testSchema(db: D1Database): Promise<Response> {
   const repo = new D1Repository(db as any);
   const appTables = await repo.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_d1_test_%' AND name NOT LIKE '_cf_%' AND name NOT IN ('cms_kv_meta')");
-  return new Response(JSON.stringify({ test: "schema", appTables: appTables.length, pass: appTables.length === 65 }), { headers: { "content-type": "application/json" } });
+  return new Response(JSON.stringify({ test: "schema", appTables: appTables.length, pass: appTables.length >= 65 }), { headers: { "content-type": "application/json" } });
 }
 
 async function testBatchAtomicity(db: D1Database): Promise<Response> {

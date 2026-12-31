@@ -290,7 +290,19 @@ export function mapDbArticleRow(
       row.translations && typeof row.translations === "object" && Object.keys(row.translations as object).length > 0
         ? (row.translations as Article["translations"])
         : undefined,
-    tags: Array.isArray(row.tags) ? (row.tags as string[]) : [],
+    tags: (() => {
+      const raw = row.tags;
+      if (Array.isArray(raw)) return (raw as unknown as string[]);
+      if (typeof raw === "string") {
+        try {
+          const parsed = JSON.parse(raw);
+          return Array.isArray(parsed) ? (parsed as unknown as string[]) : [];
+        } catch {
+          return [];
+        }
+      }
+      return [];
+    })(),
     zodiacSign: sp.zodiacSign ? String(sp.zodiacSign) : undefined,
   };
 }

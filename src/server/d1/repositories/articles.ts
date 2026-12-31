@@ -1,12 +1,13 @@
 import { D1Repository } from "../repository";
 import { toSqliteTimestamp, toJsonText } from "../convert";
 import { calculateReadingTime } from "../../../shared/utils/readingTime";
+import { resolveAuthorRef } from "../authors";
 
 function b(v: any, d = 0) { return v === undefined || v === null ? d : v; }
 function ts(v: any) { return v ? toSqliteTimestamp(v) : null; }
 function j(v: any) { return toJsonText(v); }
 
-const COLS = ["id","legacy_mongo_id","title","slug","content","excerpt","category_id","subcategory_id","author_id","primary_image","primary_image_alt","images","video_url","image_source","image_credit","source_url","breaking","flash","featured","is_editorial","is_astrology","is_deleted","is_editors_pick","is_live","breaking_start","breaking_end","homepage_priority","breaking_priority","status","published_at","scheduled_at","views","likes","shares","insightful","important","surprising","concerning","short_brief","background","why_it_matters","whats_next","key_highlights","key_takeaways","timeline","expert_opinion","fact_check","faq_items","source_desk","translations","available_languages","ai_generated","ai_quality_score","ai_summary","astrology_payload","tags","reading_time","meta_title","meta_description","canonical_url","created_at","updated_at","language","author_name","no_index","seo_keywords","is_premium","version"];
+const COLS = ["id","legacy_mongo_id","title","slug","content","excerpt","category_id","subcategory_id","desk_id","author_id","primary_image","primary_image_alt","images","video_url","image_source","image_credit","source_url","breaking","flash","featured","is_editorial","is_astrology","is_deleted","is_editors_pick","is_live","breaking_start","breaking_end","homepage_priority","breaking_priority","status","published_at","scheduled_at","views","likes","shares","insightful","important","surprising","concerning","short_brief","background","why_it_matters","whats_next","key_highlights","key_takeaways","timeline","expert_opinion","fact_check","faq_items","source_desk","translations","available_languages","ai_generated","ai_quality_score","ai_summary","astrology_payload","tags","reading_time","meta_title","meta_description","canonical_url","created_at","updated_at","language","author_name","no_index","seo_keywords","is_premium","version"];
 
 // List/card view column projection: excludes heavy detail-only fields
 // (content, source_payload) to reduce rows read per query. Per POSTGREST
@@ -14,6 +15,21 @@ const COLS = ["id","legacy_mongo_id","title","slug","content","excerpt","categor
 const LIST_COLS = COLS.filter(c => c !== "content" && c !== "source_payload");
 
 export class ArticlesRepository extends D1Repository {
+  /**
+   * Canonicalize article author attribution: resolve author_id (users.id or
+   * authors.id) to the canonical authors.id and set author_name from the
+   * canonical author. External/guest authors (no internal id) keep author_name
+   * text only. Never creates duplicate authors rows.
+   */
+  private async canonicalizeAuthor(authorId: unknown, authorName: unknown): Promise<{ authorId: string | null; authorName: string | null }> {
+    const id = authorId == null ? null : String(authorId);
+    const name = authorName == null ? null : String(authorName);
+    if (!id && !name) return { authorId: null, authorName: null };
+    if (!id) return { authorId: null, authorName: name };
+    const ref = await resolveAuthorRef(this.db as any, id, name);
+    return { authorId: ref.authorId, authorName: ref.authorName };
+  }
+
   async listPublished(limit = 50): Promise<any[]> {
     return this.all(`SELECT ${LIST_COLS.join(",")} FROM articles WHERE status IN ('approved','published') AND COALESCE(is_deleted,0) != 1 ORDER BY COALESCE(REPLACE(published_at, '\"', ''), REPLACE(created_at, '\"', '')) DESC LIMIT ?`, [limit]);
   }
@@ -27,6 +43,9 @@ export class ArticlesRepository extends D1Repository {
   // on concurrent upserts.
   async upsert(a: any, opts: { expectedVersion?: number } = {}): Promise<boolean> {
     const now = toSqliteTimestamp(new Date());
+    const canon = await this.canonicalizeAuthor(a.author_id, a.author_name);
+    a.author_id = canon.authorId;
+    a.author_name = canon.authorName;
     const existing = await this.first<{ is_deleted: number; version: number }>(
       "SELECT is_deleted, version FROM articles WHERE id=?",
       [a.id]
@@ -42,7 +61,7 @@ export class ArticlesRepository extends D1Repository {
       ? calculateReadingTime(a.content)
       : a.reading_time ?? null;
     const vals = [
-      a.id, a.legacy_mongo_id ?? null, a.title, a.slug, a.content ?? "", a.excerpt ?? null, a.category_id ?? null, a.subcategory_id ?? null, a.author_id ?? null,
+      a.id, a.legacy_mongo_id ?? null, a.title, a.slug, a.content ?? "", a.excerpt ?? null, a.category_id ?? null, a.subcategory_id ?? null, a.desk_id ?? null, a.author_id ?? null,
       a.primary_image ?? null, a.primary_image_alt ?? null, j(a.images), a.video_url ?? null, a.image_source ?? null, a.image_credit ?? null, a.source_url ?? null,
       b(a.breaking,0), b(a.flash,0), b(a.featured,0), b(a.is_editorial,0), b(a.is_astrology,0), b(a.is_deleted,0), b(a.is_editors_pick,0), b(a.is_live,0),
       a.breaking_start ?? null, a.breaking_end ?? null, b(a.homepage_priority,0), b(a.breaking_priority,0),
@@ -85,10 +104,20 @@ export class ArticlesRepository extends D1Repository {
   // Partial update for PATCH /api/admin/articles/:id (admin fields).
   // Supports optional optimistic locking via expectedVersion.
   async update(id: string, patch: Record<string, unknown>, opts: { expectedVersion?: number } = {}): Promise<any | null> {
-    const allowed = ["title","slug","content","excerpt","status","published_at","scheduled_at","breaking","flash","featured","is_editorial","is_editors_pick","is_live","is_deleted","is_astrology","homepage_priority","breaking_priority","breaking_start","breaking_end","author_name","meta_title","meta_description","canonical_url","language","no_index","is_premium","reading_time","tags","source_desk","source_url","short_brief","background","why_it_matters","whats_next","key_highlights","key_takeaways","timeline","expert_opinion","fact_check","faq_items","translations","version"];
+    const allowed = ["title","slug","content","excerpt","status","published_at","scheduled_at","breaking","flash","featured","is_editorial","is_editors_pick","is_live","is_deleted","is_astrology","homepage_priority","breaking_priority","breaking_start","breaking_end","author_id","author_name","meta_title","meta_description","canonical_url","language","no_index","is_premium","reading_time","tags","source_desk","source_url","short_brief","background","why_it_matters","whats_next","key_highlights","key_takeaways","timeline","expert_opinion","fact_check","faq_items","translations","version","desk_id"];
     const jsonCols = new Set(["tags","key_highlights","key_takeaways","timeline","expert_opinion","fact_check","faq_items","translations","source_desk","seo_keywords"]);
     const sets: string[] = [];
     const vals: any[] = [];
+    // Canonicalize author attribution on update (resolve users.id -> authors.id).
+    {
+      const rawId = patch.authorId ?? patch.author_id ?? null;
+      const rawName = patch.authorName ?? patch.author_name ?? null;
+      if (rawId !== undefined || rawName !== undefined) {
+        const canon = await this.canonicalizeAuthor(rawId, rawName);
+        patch.author_id = canon.authorId;
+        patch.author_name = canon.authorName;
+      }
+    }
     const toSnake = (k: string): string => {
       if (k === "isEditorial") return "is_editorial";
       if (k === "isEditorsPick") return "is_editors_pick";
@@ -101,9 +130,10 @@ export class ArticlesRepository extends D1Repository {
       if (k === "shortBrief") return "short_brief";
       if (k === "whyItMatters") return "why_it_matters";
       if (k === "whatsNext") return "whats_next";
-      if (k === "sourceDesk") return "source_desk";
-      if (k === "sourceUrl") return "source_url";
-      if (k === "seoKeywords") return "seo_keywords";
+if (k === "sourceDesk") return "source_desk";
+if (k === "sourceUrl") return "source_url";
+if (k === "deskId") return "desk_id";
+if (k === "seoKeywords") return "seo_keywords";
       return k.replace(/([A-Z])/g, "_$1").toLowerCase();
     };
     // If content is being updated but reading_time is not explicitly set,

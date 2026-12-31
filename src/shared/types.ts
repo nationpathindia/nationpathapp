@@ -241,6 +241,9 @@ export interface Article {
     | string;
   faqItems?: ArticleFaq[];
   sourceDesk?: { attribution?: string; verifiedBy?: string } | string;
+  deskId?: string;
+  deskName?: string;
+  deskSlug?: string;
   translations?: Partial<Record<SupportedLanguage, ArticleTranslation>>;
   revisions?: ArticleRevision[];
   tags: string[];
@@ -1270,6 +1273,21 @@ export interface AdSystemSettings {
   isolateAstroCampaigns: boolean;
   adsenseFallbackEnabled?: boolean;
   adsensePublisherId?: string;
+  // Provider enable/disable master controls (per provider).
+  providerMonetagEnabled: boolean;
+  providerAdsterraEnabled: boolean;
+  providerAdsenseEnabled: boolean;
+  providerCustomEnabled: boolean;
+  // Format-level master switches (per provider per format).
+  monetagBannerEnabled: boolean;
+  monetagNativeEnabled: boolean;
+  monetagInPageEnabled: boolean;
+  monetagPushEnabled: boolean;
+  monetagPopunderEnabled: boolean;
+  monetagVignetteEnabled: boolean;
+  adsterraDisplayBannerEnabled: boolean;
+  adsterraSocialBarEnabled: boolean;
+  adsenseAllFormatsEnabled: boolean;
 }
 
 export type AdInvoiceStatus = "draft" | "issued" | "paid" | "overdue" | "cancelled" | "refunded";

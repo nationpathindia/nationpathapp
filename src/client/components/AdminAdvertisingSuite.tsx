@@ -15,6 +15,7 @@ import {
   RefreshCw,
   Receipt,
   Settings,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -155,9 +156,31 @@ export function AdminAdvertisingSuite({
     }
   }, [token]);
 
+  const [providerHealth, setProviderHealth] = useState<{
+    provider: string;
+    enabled: boolean;
+    status: string;
+    notes: string;
+  }[] | null>(null);
+
+  const loadProviderHealth = useCallback(async () => {
+    try {
+      const res = await fetch("/api/admin/advertising/providers/health", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setProviderHealth(json.providers);
+      }
+    } catch {
+      // Health check is informational; fail silently
+    }
+  }, [token]);
+
   useEffect(() => {
     void loadOverview();
-  }, [loadOverview]);
+    void loadProviderHealth();
+  }, [loadOverview, loadProviderHealth]);
 
   const syncAll = async () => {
     invalidateAdCache();
@@ -1078,6 +1101,68 @@ export function AdminAdvertisingSuite({
                 <p className="text-[11px] text-[var(--admin-text-secondary)]">{kpi.sub}</p>
               </div>
             ))}
+          </section>
+
+          <section className="admin-card p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-[var(--admin-text)]">
+                Ad Network Integration Health
+              </h2>
+              <span className="text-xs text-[var(--admin-text-muted)]">
+                Real provider configuration status
+              </span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-left text-[11px] uppercase text-slate-500">
+                    <th className="py-2.5 pr-3">Provider</th>
+                    <th className="py-2.5 px-3 text-center">Status</th>
+                    <th className="py-2.5 px-3 text-left text-[10px]">Enabled Formats</th>
+                    <th className="py-2.5 pl-3 text-left text-[10px]">Notes</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 tabular-nums">
+                  {(providerHealth ?? []).map((p) => {
+                    const statusColor =
+                      p.status === "configured"
+                        ? "text-[#163C80] bg-[#163C80]/10"
+                        : p.status === "inactive"
+                          ? "text-slate-500 bg-slate-50"
+                          : "text-[#EA661B] bg-[#EA661B]/10";
+                    return (
+                      <tr key={p.provider} className="hover:bg-slate-50">
+                        <td className="py-3 pr-3 font-semibold text-slate-900">
+                          {p.provider}
+                        </td>
+                        <td className="py-3 px-3 text-center">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-semibold ${statusColor}`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                p.status === "configured"
+                                  ? "bg-[#163C80]"
+                                  : p.status === "inactive"
+                                    ? "bg-slate-400"
+                                    : "bg-[#EA661B]"
+                              }`}
+                            />
+                            {p.enabled ? "Enabled" : "Disabled"}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 text-left text-[10px] text-slate-600">
+                          {p.notes}
+                        </td>
+                        <td className="py-3 pl-3 text-left text-[10px] text-slate-500">
+                          {p.notes}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </section>
 
           <section className="admin-card p-5 space-y-4">
@@ -3044,6 +3129,188 @@ export function AdminAdvertisingSuite({
             </button>
           </div>
         </form>
+      )}
+
+      {/* ====================================================================
+          9B. ADVERTISING PROVIDER CONTROLS (Enable/Disable + Format Switches)
+      ==================================================================== */}
+      {activeView === "ad-settings" && settingsForm && (
+        <section className="admin-card p-6 space-y-5 text-xs mt-8">
+          <div className="flex items-center gap-2">
+            <Shield size={18} className="text-[#163C80]" />
+            <h2 className="text-base font-bold text-[var(--admin-text)]">
+              Provider & Format Controls
+            </h2>
+          </div>
+          <p className="text-sm text-slate-500">
+            Master enable/disable switches for each ad network and individual
+            ad format. Disabling a provider stops all its scripts from loading.
+            Format switches gate specific creative types within an enabled
+            provider. Changes persist immediately to D1 and take effect on the
+            next page load.
+          </p>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {/* Monetag */}
+            <div className="border border-slate-200 rounded-xl p-4 bg-slate-50">
+              <div className="flex items-center justify-between mb-3">
+                <span className="font-bold text-[#163C80]">Monetag</span>
+                <label className="flex items-center gap-2 font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={settingsForm.providerMonetagEnabled}
+                    onChange={(e) =>
+                      setSettingsForm((s) =>
+                        s ? { ...s, providerMonetagEnabled: e.target.checked } : s
+                      )
+                    }
+                  />
+                  <span>Provider Enabled</span>
+                </label>
+              </div>
+              <div className="space-y-2 text-xs">
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={settingsForm.monetagBannerEnabled}
+                    disabled={!settingsForm.providerMonetagEnabled}
+                    onChange={(e) =>
+                      setSettingsForm((s) =>
+                        s ? { ...s, monetagBannerEnabled: e.target.checked } : s
+                      )
+                    }
+                  />
+                  <span className={!settingsForm.providerMonetagEnabled ? "text-slate-400" : ""}>
+                    Banner Ads
+                  </span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={settingsForm.monetagNativeEnabled}
+                    disabled={!settingsForm.providerMonetagEnabled}
+                    onChange={(e) =>
+                      setSettingsForm((s) =>
+                        s ? { ...s, monetagNativeEnabled: e.target.checked } : s
+                      )
+                    }
+                  />
+                  <span className={!settingsForm.providerMonetagEnabled ? "text-slate-400" : ""}>
+                    Native Ads
+                  </span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={settingsForm.monetagInPageEnabled}
+                    disabled={!settingsForm.providerMonetagEnabled}
+                    onChange={(e) =>
+                      setSettingsForm((s) =>
+                        s ? { ...s, monetagInPageEnabled: e.target.checked } : s
+                      )
+                    }
+                  />
+                  <span className={!settingsForm.providerMonetagEnabled ? "text-slate-400" : ""}>
+                    In-Page / Push
+                  </span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={settingsForm.monetagPopunderEnabled}
+                    disabled={!settingsForm.providerMonetagEnabled}
+                    onChange={(e) =>
+                      setSettingsForm((s) =>
+                        s ? { ...s, monetagPopunderEnabled: e.target.checked } : s
+                      )
+                    }
+                  />
+                  <span className={!settingsForm.providerMonetagEnabled ? "text-slate-400" : ""}>
+                    Pop-Under (gated)
+                  </span>
+                </label>
+                <label className="flex items-center gap-2 text-red-600">
+                  <input
+                    type="checkbox"
+                    checked={settingsForm.monetagVignetteEnabled}
+                    disabled
+                    onChange={() => {}}
+                  />
+                  <span>Vignette (OFF — permanently disabled)</span>
+                </label>
+              </div>
+            </div>
+
+            {/* Adsterra */}
+            <div className="border border-slate-200 rounded-xl p-4 bg-slate-50">
+              <div className="flex items-center justify-between mb-3">
+                <span className="font-bold text-[#163C80]">Adsterra</span>
+                <label className="flex items-center gap-2 font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={settingsForm.providerAdsterraEnabled}
+                    onChange={(e) =>
+                      setSettingsForm((s) =>
+                        s ? { ...s, providerAdsterraEnabled: e.target.checked } : s
+                      )
+                    }
+                  />
+                  <span>Provider Enabled</span>
+                </label>
+              </div>
+              <div className="space-y-2 text-xs">
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={settingsForm.adsterraDisplayBannerEnabled}
+                    disabled={!settingsForm.providerAdsterraEnabled}
+                    onChange={(e) =>
+                      setSettingsForm((s) =>
+                        s ? { ...s, adsterraDisplayBannerEnabled: e.target.checked } : s
+                      )
+                    }
+                  />
+                  <span className={!settingsForm.providerAdsterraEnabled ? "text-slate-400" : ""}>
+                    Display Banners (728x90 / 320x50)
+                  </span>
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={settingsForm.adsterraSocialBarEnabled}
+                    disabled={!settingsForm.providerAdsterraEnabled}
+                    onChange={(e) =>
+                      setSettingsForm((s) =>
+                        s ? { ...s, adsterraSocialBarEnabled: e.target.checked } : s
+                      )
+                    }
+                  />
+                  <span className={!settingsForm.providerAdsterraEnabled ? "text-slate-400" : ""}>
+                    Social Bar (floating)
+                  </span>
+                </label>
+              </div>
+            </div>
+
+            {/* Google AdSense */}
+            <div className="border border-slate-200 rounded-xl p-4 bg-slate-50 opacity-60">
+              <div className="flex items-center justify-between mb-3">
+                <span className="font-bold text-slate-400">Google AdSense</span>
+                <span className="text-[10px] text-slate-500 uppercase">Pending Approval</span>
+              </div>
+              <div className="space-y-2 text-xs text-slate-500">
+                <label className="flex items-center gap-2" disabled>
+                  <input type="checkbox" checked={settingsForm.adsenseAllFormatsEnabled} disabled />
+                  <span>All Formats</span>
+                </label>
+                <p className="text-[10px] leading-relaxed">
+                  AdSense remains inactive until publisher approval is granted.
+                  Publisher ID retained for future activation.
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
       )}
 
       {/* ====================================================================

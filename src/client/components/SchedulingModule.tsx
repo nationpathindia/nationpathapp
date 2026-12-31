@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   AlertTriangle,
   Calendar,
@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Clock,
   Plus,
+  X,
 } from "lucide-react";
 import "./admin-cms-2.0.css";
 
@@ -29,6 +30,7 @@ export interface ScheduledArticle {
 
 export interface SchedulingModuleProps {
   scheduledArticles: ScheduledArticle[];
+  categories: Array<{ id: string; name: string; slug: string }>;
   token: string | null;
   showToast: (message: string) => void;
   reload: () => void;
@@ -120,8 +122,8 @@ function statusClassName(status: string): string {
   return /^[a-z0-9-]+$/.test(status) ? `cms2-badge status-${status}` : "cms2-badge";
 }
 
-function categoryLabel(article: ScheduledArticle): string {
-  return article.categoryName || article.category?.name || article.categoryId || "Uncategorized";
+function categoryLabel(article: ScheduledArticle, categoryNames?: Map<string, string>): string {
+  return article.categoryName || categoryNames?.get(article.categoryId) || article.categoryId || "Uncategorized";
 }
 
 function isOverdue(article: ScheduledArticle, now: number): boolean {
@@ -167,11 +169,101 @@ async function fetchScheduledArticles(token: string, signal: AbortSignal): Promi
   if (typeof payload !== "object" || payload === null) {
     throw new Error("Unexpected response from the scheduled articles endpoint.");
   }
-  const articles = (payload as { articles?: unknown }).articles;
-  if (!Array.isArray(articles)) {
+  const rows = (payload as { articles?: unknown }).articles;
+  if (!Array.isArray(rows)) {
     throw new Error("Unexpected response from the scheduled articles endpoint.");
   }
-  return articles as ScheduledArticle[];
+  return rows.map((row: any) => ({
+    id: String(row.id ?? ""),
+    slug: String(row.slug ?? ""),
+    title: String(row.title ?? "Untitled"),
+    status: String(row.status ?? "scheduled"),
+    scheduledAt: String(row.scheduledAt ?? row.scheduled_at ?? ""),
+    publishedAt: String(row.publishedAt ?? row.published_at ?? ""),
+    categoryId: String(row.categoryId ?? row.category_id ?? ""),
+    authorName: String(row.authorName ?? row.author_name ?? ""),
+    views: Number(row.views ?? 0),
+    categoryName: undefined,
+    category: undefined,
+  }));
+}
+
+function toIstInputValue(iso: string): string {
+  if (!iso) return "";
+  const timestamp = Date.parse(iso);
+  if (!Number.isFinite(timestamp)) return "";
+  const ist = new Date(timestamp + IST_OFFSET_MS);
+  return ist.toISOString().slice(0, 16);
+}
+
+function fromIstInputValue(value: string): string {
+  if (!value) return "";
+  const local = new Date(`${value}:00.000Z`);
+  if (Number.isNaN(local.getTime())) return "";
+  return new Date(local.getTime() - IST_OFFSET_MS).toISOString();
+}
+
+async function createScheduledArticle(
+  token: string,
+  input: { title: string; categoryId: string; scheduledAt: string },
+): Promise<ScheduledArticle> {
+  const response = await fetch("/api/admin/articles", {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({
+      title: input.title,
+      content: "",
+      categoryId: input.categoryId,
+      scheduledAt: input.scheduledAt,
+      status: "scheduled",
+    }),
+  });
+  if (!response.ok) throw new Error(await readErrorMessage(response));
+  const payload: unknown = await response.json();
+  if (typeof payload !== "object" || payload === null) throw new Error("Unexpected response while scheduling the article.");
+  const row = payload as any;
+  return {
+    id: String(row.id ?? ""),
+    slug: String(row.slug ?? ""),
+    title: String(row.title ?? input.title),
+    status: String(row.status ?? "scheduled"),
+    scheduledAt: String(row.scheduledAt ?? row.scheduled_at ?? input.scheduledAt),
+    publishedAt: String(row.publishedAt ?? row.published_at ?? ""),
+    categoryId: String(row.categoryId ?? row.category_id ?? input.categoryId),
+    authorName: String(row.authorName ?? row.author_name ?? ""),
+    views: Number(row.views ?? 0),
+    categoryName: undefined,
+    category: undefined,
+  };
+}
+
+async function updateScheduledArticle(
+  token: string,
+  id: string,
+  input: { title: string; scheduledAt: string },
+): Promise<ScheduledArticle> {
+  const response = await fetch(`/api/admin/articles/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ title: input.title, scheduledAt: input.scheduledAt, status: "scheduled" }),
+  });
+  if (!response.ok) throw new Error(await readErrorMessage(response));
+  const payload: unknown = await response.json();
+  if (typeof payload !== "object" || payload === null) throw new Error("Unexpected response while updating the schedule.");
+  const row = payload as any;
+  return {
+    id: String(row.id ?? id),
+    slug: String(row.slug ?? ""),
+    title: String(row.title ?? input.title),
+    status: String(row.status ?? "scheduled"),
+    scheduledAt: String(row.scheduledAt ?? row.scheduled_at ?? input.scheduledAt),
+    publishedAt: String(row.publishedAt ?? row.published_at ?? ""),
+    categoryId: String(row.categoryId ?? row.category_id ?? ""),
+    authorName: String(row.authorName ?? row.author_name ?? ""),
+    views: Number(row.views ?? 0),
+    categoryName: undefined,
+    category: undefined,
+  };
 }
 
 async function patchArticle(
@@ -201,6 +293,7 @@ async function deleteArticle(id: string, token: string): Promise<void> {
 
 export function SchedulingModule({
   scheduledArticles,
+  categories,
   token,
   showToast,
   reload,
@@ -211,7 +304,19 @@ export function SchedulingModule({
   const [pending, setPending] = useState<{ id: string; kind: "publish" | "delete" } | null>(null);
   const [weekOffset, setWeekOffset] = useState(0);
   const [reloadKey, setReloadKey] = useState(0);
+  const [showCreate, setShowCreate] = useState(false);
+  const [createTitle, setCreateTitle] = useState("");
+  const [createCategory, setCreateCategory] = useState("");
+  const [createScheduledAt, setCreateScheduledAt] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<ScheduledArticle | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editScheduledAt, setEditScheduledAt] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const toastRef = useRef(showToast);
+  const categoryNameById = new Map(categories.map((category) => [category.id, category.name]));
 
   useEffect(() => {
     toastRef.current = showToast;
@@ -246,12 +351,120 @@ export function SchedulingModule({
     return () => controller.abort();
   }, [token, reloadKey]);
 
-  const handleSchedule = () => {
-    showToast("Studio create mode is not wired yet.");
+  const openCreate = () => {
+    setCreateError(null);
+    setCreateTitle("");
+    setCreateCategory(categories[0]?.id ?? "");
+    setCreateScheduledAt("");
+    setShowCreate(true);
   };
 
+  const closeCreate = () => {
+    if (creating) return;
+    setShowCreate(false);
+    setCreateError(null);
+  };
+
+  const openEdit = (article: ScheduledArticle) => {
+    setEditing(article);
+    setEditTitle(article.title);
+    setEditScheduledAt(toIstInputValue(article.scheduledAt));
+    setSaveError(null);
+  };
+
+  const closeEdit = () => {
+    if (saving) return;
+    setEditing(null);
+    setSaveError(null);
+  };
+
+  const submitCreate = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!token) {
+      setCreateError("Authentication required. Please sign in again.");
+      return;
+    }
+    const title = createTitle.trim();
+    if (title.length < 4) {
+      setCreateError("Headline must be at least 4 characters.");
+      return;
+    }
+    if (!createCategory) {
+      setCreateError("Select a category for the scheduled article.");
+      return;
+    }
+    if (!createScheduledAt) {
+      setCreateError("Choose a scheduled date and time.");
+      return;
+    }
+    const scheduledAt = fromIstInputValue(createScheduledAt);
+    if (!scheduledAt || Number.isNaN(Date.parse(scheduledAt))) {
+      setCreateError("The scheduled date and time is invalid.");
+      return;
+    }
+    if (Date.parse(scheduledAt) <= Date.now()) {
+      setCreateError("Choose a future date and time to schedule a new article.");
+      return;
+    }
+    setCreating(true);
+    setCreateError(null);
+    try {
+      const created = await createScheduledArticle(token, { title, categoryId: createCategory, scheduledAt });
+      setArticles((current) => [...current, created]);
+      setShowCreate(false);
+      setCreateTitle("");
+      setCreateCategory("");
+      setCreateScheduledAt("");
+      showToast(`"${created.title}" scheduled for ${formatIstDateTime(created.scheduledAt)} IST.`);
+      setReloadKey((value) => value + 1);
+      await reload();
+    } catch (err) {
+      setCreateError(getErrorMessage(err));
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const submitEdit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!token || !editing) {
+      setSaveError("Authentication required. Please sign in again.");
+      return;
+    }
+    const title = editTitle.trim();
+    if (title.length < 4) {
+      setSaveError("Headline must be at least 4 characters.");
+      return;
+    }
+    if (!editScheduledAt) {
+      setSaveError("Choose a scheduled date and time.");
+      return;
+    }
+    const scheduledAt = fromIstInputValue(editScheduledAt);
+    if (!scheduledAt || Number.isNaN(Date.parse(scheduledAt))) {
+      setSaveError("The scheduled date and time is invalid.");
+      return;
+    }
+    setSaving(true);
+    setSaveError(null);
+    try {
+      const updated = await updateScheduledArticle(token, editing.id, { title, scheduledAt });
+      setArticles((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+      setEditing(null);
+      showToast(`"${updated.title}" rescheduled for ${formatIstDateTime(updated.scheduledAt)} IST.`);
+      setReloadKey((value) => value + 1);
+      await reload();
+    } catch (err) {
+      setSaveError(getErrorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSchedule = openCreate;
+
   const handleEdit = (article: ScheduledArticle) => {
-    showToast(`Edit is not wired for "${article.title}".`);
+    openEdit(article);
   };
 
   const handlePublish = async (article: ScheduledArticle) => {
@@ -531,7 +744,7 @@ export function SchedulingModule({
                                     {statusLabel(item.status)}
                                   </span>
                                   <span className="cms2-schedule-block-category">
-                                    {categoryLabel(item)}
+                                    {categoryLabel(item, categoryNameById)}
                                   </span>
                                 </div>
                               </article>
@@ -576,7 +789,7 @@ export function SchedulingModule({
                         <td>
                           <p className="cms2-table-headline">{item.title}</p>
                         </td>
-                        <td>{categoryLabel(item)}</td>
+                        <td>{categoryLabel(item, categoryNameById)}</td>
                         <td>{item.authorName || "Unassigned"}</td>
                         <td>{formatIstDateTime(item.scheduledAt)}</td>
                         <td>
@@ -627,6 +840,76 @@ export function SchedulingModule({
             </div>
           </section>
         </>
+      )}
+      {showCreate && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="schedule-create-title">
+          <div className="cms2-card w-full max-w-lg space-y-4 p-5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="schedule-create-title" className="cms2-h2">Schedule article</h2>
+                <p className="cms2-caption">Create a future-dated article for the publishing calendar.</p>
+              </div>
+              <button type="button" className="rounded-md p-1.5 text-[var(--cms2-text-muted)] hover:bg-white/10" onClick={closeCreate} aria-label="Close schedule dialog" disabled={creating}>
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={submitCreate} className="space-y-3">
+              <label className="block space-y-1">
+                <span className="cms2-caption">Headline</span>
+                <input value={createTitle} onChange={(event) => setCreateTitle(event.target.value)} maxLength={200} required className="cms2-input" placeholder="Headline" />
+              </label>
+              <label className="block space-y-1">
+                <span className="cms2-caption">Category</span>
+                <select value={createCategory} onChange={(event) => setCreateCategory(event.target.value)} required className="cms2-input">
+                  <option value="">Select category</option>
+                  {categories.map((category) => (
+                    <option key={category.id} value={category.id}>{category.name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="block space-y-1">
+                <span className="cms2-caption">Scheduled at (Asia/Kolkata)</span>
+                <input type="datetime-local" value={createScheduledAt} onChange={(event) => setCreateScheduledAt(event.target.value)} required className="cms2-input" />
+              </label>
+              {createError && <p className="text-sm text-[var(--cms2-danger)]">{createError}</p>}
+              <div className="flex justify-end gap-2 pt-1">
+                <button type="button" className="cms2-btn cms2-btn-outline" onClick={closeCreate} disabled={creating}>Cancel</button>
+                <button type="submit" className="cms2-btn cms2-btn-primary" disabled={creating}>{creating ? "Scheduling…" : "Schedule Article"}</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {editing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-labelledby="schedule-edit-title">
+          <div className="cms2-card w-full max-w-lg space-y-4 p-5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="schedule-edit-title" className="cms2-h2">Edit scheduled article</h2>
+                <p className="cms2-caption">Update the headline or reschedule the article.</p>
+              </div>
+              <button type="button" className="rounded-md p-1.5 text-[var(--cms2-text-muted)] hover:bg-white/10" onClick={closeEdit} aria-label="Close edit dialog" disabled={saving}>
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={submitEdit} className="space-y-3">
+              <label className="block space-y-1">
+                <span className="cms2-caption">Headline</span>
+                <input value={editTitle} onChange={(event) => setEditTitle(event.target.value)} maxLength={200} required className="cms2-input" />
+              </label>
+              <label className="block space-y-1">
+                <span className="cms2-caption">Scheduled at (Asia/Kolkata)</span>
+                <input type="datetime-local" value={editScheduledAt} onChange={(event) => setEditScheduledAt(event.target.value)} required className="cms2-input" />
+              </label>
+              {saveError && <p className="text-sm text-[var(--cms2-danger)]">{saveError}</p>}
+              <div className="flex justify-end gap-2 pt-1">
+                <button type="button" className="cms2-btn cms2-btn-outline" onClick={closeEdit} disabled={saving}>Cancel</button>
+                <button type="submit" className="cms2-btn cms2-btn-primary" disabled={saving}>{saving ? "Saving…" : "Save Changes"}</button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </section>
   );

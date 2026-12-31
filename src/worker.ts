@@ -18,6 +18,7 @@ import type {
   PosterDesign,
   Subcategory,
   SupportedLanguage,
+  TopicItem,
 } from "./shared/types";
 import {
   ELECTION_META_COLUMNS,
@@ -92,7 +93,6 @@ import { generateArticleDraftFromWireWithKey } from "./server/geminiService";
 import { runRetentionPurge } from "./server/retention";
 import { computeScheduledPublishUpdates, toScheduledPublishArticle } from "./server/scheduledPublish";
 import { PROJECTED_FIELD_SETS, isProjectedRouteEnabled } from "./server/projectedRoutes";
-import { handleStoreBackedApi } from "./server/workerApi";
 import type { D1Database } from "./server/d1/types";
 import { handleD1EdgeRequest } from "./server/d1/production";
 import { runEdgeCronTasksD1 } from "./server/d1/cron";
@@ -320,6 +320,32 @@ function trimEdgeArticleForList(a: Article): Article {
     ...a,
     content: a.excerpt || (a.content ? a.content.slice(0, 320) : ""),
   };
+}
+
+// Normalize topic objects from any source (snapshot snake_case or store
+// camelCase) into the TopicItem contract consumed by the UI. Idempotent:
+// already-normalized objects pass through unchanged.
+function normalizeTopics(topics: unknown[]): TopicItem[] {
+  if (!Array.isArray(topics)) return [];
+  return topics
+    .map((t) => {
+      if (!t || typeof t !== "object") return null;
+      const topic = t as Record<string, unknown>;
+      const articleCount = Number(
+        topic.articleCount ?? topic.article_count ?? 0
+      );
+      const isTrending = Boolean(
+        topic.isTrending ?? topic.is_trending ?? false
+      );
+      return {
+        id: String(topic.id ?? ""),
+        name: String(topic.name ?? ""),
+        slug: String(topic.slug ?? ""),
+        articleCount: Number.isFinite(articleCount) ? articleCount : 0,
+        isTrending,
+      } as TopicItem;
+    })
+    .filter((t): t is TopicItem => t != null);
 }
 
 // Egress Fix 2: explicit list projection. Excludes the heavy detail-only
@@ -1029,6 +1055,231 @@ export function parseArticleSharePath(pathname: string): { categorySlug: string;
   return { categorySlug: parts[1].toLowerCase(), slug };
 }
 
+export interface AuthorShareMeta {
+  title: string;
+  description: string;
+  canonical: string;
+  image: string;
+  imageAlt: string;
+  siteName: string;
+  locale: string;
+  noIndex: boolean;
+  twitterHandle?: string;
+}
+
+export interface AuthorProfile {
+  id: string;
+  name: string;
+  slug: string;
+  designation?: string;
+  bio?: string;
+  avatar?: string;
+  beat?: string;
+  isActive: boolean;
+  publicProfile: boolean;
+}
+
+export function buildAuthorShareMeta(author: AuthorProfile, canonicalBase: string): AuthorShareMeta {
+  const base = (canonicalBase || "https://nationpathindia.com").replace(/\/+$/, "");
+  const siteName = "NationPath";
+  const rawName = shareCleanText(author.name);
+  const title = rawName && !rawName.includes(siteName) ? `${rawName} | ${siteName}` : rawName || siteName;
+  const description = (shareCleanText(author.bio, true) || shareCleanText(author.designation, true) || `${rawName} on NationPath India`).slice(0, 300);
+  const canonical = `${base}/authors/${encodeURIComponent(author.slug)}`;
+  const image = resolveShareImageUrl(author.avatar, base) || `${base}${SHARE_BRAND_IMAGE_PATH}`;
+  const imageAlt = shareCleanText(author.avatar ? author.name : "NationPath India") || title;
+  return {
+    title,
+    description,
+    canonical,
+    image,
+    imageAlt,
+    siteName,
+    locale: "en_IN",
+    noIndex: !(author.publicProfile && author.isActive),
+    twitterHandle: "@nationpathindia",
+  };
+}
+
+function injectProfileShareMeta(html: string, meta: AuthorShareMeta): string {
+  let out = html;
+  const missing: string[] = [];
+  const upsert = (attr: "name" | "property", key: string, content: string) => {
+    const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`<meta\\s+${attr}="${escapedKey}"[^>]*>`);
+    if (re.test(out)) {
+      out = out.replace(re, () => shareMetaTag(attr, key, content));
+    } else {
+      missing.push(shareMetaTag(attr, key, content));
+    }
+  };
+
+  upsert("name", "description", meta.description);
+  if (meta.noIndex) upsert("name", "robots", "noindex, nofollow");
+  upsert("property", "og:title", meta.title);
+  upsert("property", "og:description", meta.description);
+  upsert("property", "og:type", "profile");
+  upsert("property", "og:url", meta.canonical);
+  upsert("property", "og:site_name", meta.siteName);
+  upsert("property", "og:locale", meta.locale);
+  upsert("property", "og:image", meta.image);
+  upsert("property", "og:image:secure_url", meta.image);
+  upsert("property", "og:image:alt", meta.imageAlt);
+  upsert("name", "twitter:card", "summary_large_image");
+  upsert("name", "twitter:title", meta.title);
+  upsert("name", "twitter:description", meta.description);
+  upsert("name", "twitter:image", meta.image);
+  upsert("name", "twitter:image:alt", meta.imageAlt);
+  const twitterHandle = meta.twitterHandle || "@nationpathindia";
+  upsert("name", "twitter:site", twitterHandle);
+  upsert("name", "twitter:creator", twitterHandle);
+
+  const canonicalTag = `<link rel="canonical" href="${escapeShareAttr(meta.canonical)}" />`;
+  const canonicalRe = /<link\s+rel="canonical"[^>]*>/;
+  if (canonicalRe.test(out)) {
+    out = out.replace(canonicalRe, () => canonicalTag);
+  } else {
+    missing.push(canonicalTag);
+  }
+
+  out = out.replace(
+    /<title[^>]*>[\s\S]*?<\/title>/,
+    () => `<title>${escapeShareTitleText(meta.title)}</title>`
+  );
+
+  if (missing.length > 0) {
+    const additions = missing.join("\n    ");
+    if (/<\/head>/i.test(out)) {
+      out = out.replace(/<\/head>/i, () => `${additions}\n  </head>`);
+    } else {
+      out = `${out}\n${additions}`;
+    }
+  }
+  return out;
+}
+
+export function buildAuthorJsonLd(author: AuthorProfile, canonicalBase: string): Record<string, unknown> {
+  const base = (canonicalBase || "https://nationpathindia.com").replace(/\/+$/, "");
+  const canonical = `${base}/authors/${encodeURIComponent(author.slug)}`;
+  const person: Record<string, unknown> = {
+    "@context": "https://schema.org",
+    "@type": "Person",
+    name: author.name,
+    url: canonical,
+    image: resolveShareImageUrl(author.avatar, base) || undefined,
+    description: shareCleanText(author.bio, true) || shareCleanText(author.designation) || undefined,
+  };
+  if (author.designation) person.jobTitle = author.designation;
+  if (author.beat) person.knowsAbout = author.beat;
+  person.mainEntityOfPage = { "@type": "WebPage", "@id": canonical };
+  return person;
+}
+
+export function parseAuthorSharePath(pathname: string): string | null {
+  const parts = pathname.split("/").filter(Boolean);
+  if (parts[0] !== "authors" || parts.length !== 2) return null;
+  let slug = "";
+  try {
+    slug = decodeURIComponent(parts[1]);
+  } catch {
+    return null;
+  }
+  return slug || null;
+}
+
+async function fetchD1AuthorForShare(db: D1Database, slug: string): Promise<AuthorProfile | null> {
+  const { results } = await db.prepare(
+    `SELECT id, name, slug, designation, bio, avatar, beat, user_id, is_active, public_profile
+     FROM authors WHERE slug = ? LIMIT 1`
+  ).bind(slug).all<any>();
+  const row = (results || [])[0];
+  if (!row) return null;
+  return {
+    id: String(row.id),
+    name: String(row.name || ""),
+    slug: String(row.slug),
+    designation: row.designation ? String(row.designation) : undefined,
+    bio: row.bio ? String(row.bio) : undefined,
+    avatar: row.avatar ? String(row.avatar) : undefined,
+    beat: row.beat ? String(row.beat) : undefined,
+    isActive: !(row.is_active === 0 || row.is_active === false),
+    publicProfile: row.public_profile === 1 || row.public_profile === true,
+  };
+}
+
+async function fetchEdgeAuthorForSlug(
+  supabase: SupabaseClient<any, "cms", any>,
+  slug: string
+): Promise<AuthorProfile | null> {
+  const { data } = await supabase
+    .from("authors")
+    .select("id,name,slug,designation,bio,avatar,beat,user_id,is_active,public_profile")
+    .eq("slug", slug)
+    .maybeSingle();
+  if (!data) return null;
+  const row = data as Record<string, unknown>;
+  return {
+    id: String(row.id),
+    name: String(row.name || ""),
+    slug: String(row.slug),
+    designation: row.designation ? String(row.designation) : undefined,
+    bio: row.bio ? String(row.bio) : undefined,
+    avatar: row.avatar ? String(row.avatar) : undefined,
+    beat: row.beat ? String(row.beat) : undefined,
+    isActive: !(row.is_active === false || row.is_active === 0),
+    publicProfile: row.public_profile === true || row.public_profile === 1,
+  };
+}
+
+async function handleAuthorShareShell(
+  request: Request,
+  env: CloudflareEnv,
+  slug: string,
+  base: string
+): Promise<Response | null> {
+  if (!env.ASSETS?.fetch) return null;
+  const candidates = [slug];
+  const lower = slug.toLowerCase();
+  if (lower !== slug) candidates.push(lower);
+
+  let author: AuthorProfile | null = null;
+  const useD1 = Boolean(env.DB && (env.DB_BACKEND === "d1" || env.USE_D1_LOCAL === "1"));
+  if (useD1) {
+    for (const s of candidates) {
+      author = await fetchD1AuthorForShare(env.DB!, s);
+      if (author) break;
+    }
+  } else {
+    const supabase = createEdgeSupabase(env);
+    if (!supabase) return null;
+    for (const s of candidates) {
+      author = await fetchEdgeAuthorForSlug(supabase, s);
+      if (author) break;
+    }
+  }
+  if (!author) return null;
+
+  let shellText = "";
+  try {
+    const shellResp = await env.ASSETS.fetch(new Request(new URL("/index.html", request.url)));
+    if (!shellResp.ok) return null;
+    shellText = await shellResp.text();
+  } catch {
+    return null;
+  }
+  if (!shellText || !/<\/head>/i.test(shellText)) return null;
+
+  const meta = buildAuthorShareMeta(author, base);
+  const injected = injectProfileShareMeta(shellText, meta);
+  const shellWithJsonLd = injectArticleJsonLd(injected, buildAuthorJsonLd(author, base));
+  return new Response(request.method === "HEAD" ? null : shellWithJsonLd, {
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "public, max-age=60, s-maxage=60",
+    },
+  });
+}
+
 async function handleArticleShareShell(
   request: Request,
   env: CloudflareEnv,
@@ -1309,6 +1560,16 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
   }
 
   // ----------------------------------------------------------------------------
+  // Author profile social-sharing shell: canonical, OG/Twitter (og:type profile)
+  // and schema.org Person JSON-LD for publicly visible authors.
+  if (request.method === "GET" || request.method === "HEAD") {
+    const authorSlug = parseAuthorSharePath(path);
+    if (authorSlug) {
+      const authorResp = await handleAuthorShareShell(request, env, authorSlug, base);
+      if (authorResp) return authorResp;
+    }
+  }
+
   // LEGACY ARTICLE URL → canonical /news/:category/:slug (permanent 301).
   // Runs for GET/HEAD only; never redirects known app routes or canonical /news/* URLs.
   // ----------------------------------------------------------------------------
@@ -1476,7 +1737,7 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
       pollArchive: (state.polls || []).filter((p) => p.status !== "active"),
       ads: (state.ads || []).filter((a) => a.status === "active"),
       stories: (state.stories || []).filter((s) => s.status === "published"),
-      topics: state.topics || [],
+      topics: normalizeTopics(state.topics || []),
       magazines: (state.magazines || []).filter((m) => m.status === "published"),
       seoSettings: state.seoSettings,
       adminClaimed: bootstrapAdminClaimed,
@@ -1713,7 +1974,7 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
 
   if (path === "/api/news/topics" && request.method === "GET") {
     const state = await loadEdgeStateRoute(env, "news-topics", PROJECTED_FIELD_SETS.topics);
-    return json({ topics: state.topics || [] }, 200, 30);
+    return json({ topics: normalizeTopics(state.topics || []) }, 200, 30);
   }
 
   if (path === "/api/live" && request.method === "GET") {
@@ -2458,13 +2719,17 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
     }
     const { data: userRow } = await supabase
       .from("users")
-      .select("id,email,profile")
+      .select("id,email,role,profile")
       .eq("email", email)
       .maybeSingle();
     const row = userRow as Record<string, unknown> | null;
+    // Editorial team members must NEVER receive email-based password resets.
+    // They use admin-managed password changes instead.
+    const EDITORIAL_ROLES = new Set(["superadmin", "admin", "editor", "reporter"]);
+    const isEditorial = row ? EDITORIAL_ROLES.has(String(row.role || "").toLowerCase()) : false;
     let dispatchedProvider: "resend" | "stored_preview" = "stored_preview";
     let rawToken: string | undefined;
-    if (row) {
+    if (row && !isEditorial) {
       const rawTokenBytes = crypto.randomBytes(24);
       rawToken = rawTokenBytes.toString("hex");
       const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
@@ -3354,13 +3619,7 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
     const staff = await verifyStaffWorker(request, env);
     if (!staff.ok) {
       if (staff.response.status === 503) {
-        try {
-          const storeBacked = await handleStoreBackedApi(
-            request.clone() as unknown as Request,
-            env as unknown as Record<string, string | undefined>
-          );
-          if (storeBacked) return storeBacked;
-        } catch { /* fall through to the 503 below */ }
+        // D1-only: no store-backed/Supabase fallback; return the auth error.
       }
       return staff.response;
     }
@@ -3372,13 +3631,7 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
     const staff = await verifyStaffWorker(request, env);
     if (!staff.ok) {
       if (staff.response.status === 503) {
-        try {
-          const storeBacked = await handleStoreBackedApi(
-            request.clone() as unknown as Request,
-            env as unknown as Record<string, string | undefined>
-          );
-          if (storeBacked) return storeBacked;
-        } catch { /* fall through to the 503 below */ }
+        // D1-only: no store-backed/Supabase fallback; return the auth error.
       }
       return staff.response;
     }
@@ -3405,7 +3658,7 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
         subcategories: (((s.subcategories || []) as any[]).sort(
           (a: any, b: any) => (a.priority ?? 99) - (b.priority ?? 99)
         )),
-        topics: s.topics || [],
+        topics: normalizeTopics(s.topics || []),
         authors: s.authors || [],
         liveEvents: s.liveEvents || [],
         newsSources: s.newsSources || [],
@@ -4145,22 +4398,7 @@ LIMIT 250`,
     }
   }
 
-  // Store-backed parity routes (subscriptions/payments, CMS admin, RSS,
-  // automation, advertising admin, media, RAG, kids admin, cron endpoints).
-  // Public reads above keep their edge implementations; this adapter owns
-  // the remaining Express families via the shared store.
-  if (path.startsWith("/api/")) {
-    try {
-      const storeBacked = await handleStoreBackedApi(
-        request.clone() as unknown as Request,
-        env as unknown as Record<string, string | undefined>
-      );
-      if (storeBacked) return storeBacked;
-    } catch {
-      // fall through to the JSON 404 below
-    }
-  }
-
+  // D1-only: no store-backed/Supabase fallback. Unmatched /api/* routes return 404.
   if (path.startsWith("/api/")) {
     return json({ error: "Not found." }, 404, 0);
   }
@@ -4759,8 +4997,7 @@ export default {
     // MAINTENANCE / WRITE PAUSE: when enabled, scheduled jobs are paused so no
     // cron task writes to either backend during the cutover window.
     if (env.MAINTENANCE_MODE === "true") return;
-    const useD1 = env.DB && (env.DB_BACKEND === "d1" || env.USE_D1_LOCAL === "1");
-    const task = useD1 ? runEdgeCronTasksD1(env.DB, env) : runEdgeCronTasks(env);
+    const task = runEdgeCronTasksD1(env.DB, env);
     if (ctx && typeof ctx.waitUntil === "function") {
       ctx.waitUntil(task);
     } else {

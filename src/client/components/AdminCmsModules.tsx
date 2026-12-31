@@ -172,7 +172,7 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
   const [importResult, setImportResult] = useState<ArticleImportResult | null>(null);
 
   const buildSnapshot = (): Record<string, unknown> => ({
-    title, slug, excerpt, categoryId, subcategoryId, authorName, language,
+    title, slug, excerpt, categoryId, subcategoryId, authorName, authorId, language,
     publishedAt, scheduledAt, status, tagsText, content,
     image, primaryImageAlt, imageCredit, primaryImageCaption,
     galleryImages, videoUrl, storyImage, bannerImage, sourceUrl,
@@ -193,8 +193,26 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
   const [categoryId, setCategoryId] = useState(overview.categories[0]?.id || "");
   const [subcategoryId, setSubcategoryId] = useState("");
   const [authorName, setAuthorName] = useState("NationPath Newsroom");
+  const [authorId, setAuthorId] = useState<string | null>(null);
+  const [externalAuthorName, setExternalAuthorName] = useState("");
+  const [eligibleAuthors, setEligibleAuthors] = useState<Array<{id: string; name: string; email: string; role: string; isActive: boolean}>>([]);
+  const [newsDeskAuthorId, setNewsDeskAuthorId] = useState<string | null>(null);
+  const [desks, setDesks] = useState<Array<{id: string; name: string; slug: string; status: string}>>([]);
+  const [desksLoading, setDesksLoading] = useState(false);
+  const [deskId, setDeskId] = useState<string | null>(null);
+  const [manualDeskOverride, setManualDeskOverride] = useState(false);
+  const [eligibleAuthorsLoading, setEligibleAuthorsLoading] = useState(false);
+  const [eligibleAuthorsError, setEligibleAuthorsError] = useState<string | null>(null);
+  const [authorSearch, setAuthorSearch] = useState("");
   const [language, setLanguage] = useState<SupportedLanguage>("en");
-  const [publishedAt, setPublishedAt] = useState(() => new Date().toISOString().slice(0, 16));
+  const [publishedAt, setPublishedAt] = useState(() => {
+    const now = new Date();
+    const istMs = now.getTime() + 5.5 * 60 * 60 * 1000;
+    return new Date(istMs).toISOString().slice(0, 16);
+  });
+  const [istClockTime, setIstClockTime] = useState<string>("");
+  const [userEditedPublishTime, setUserEditedPublishTime] = useState(false);
+  const istClockRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [scheduledAt, setScheduledAt] = useState("");
   const [status, setStatus] = useState<"approved" | "pending" | "draft" | "archived">("approved");
   const [contentOrigin, setContentOrigin] = useState<ContentOrigin>("editorial");
@@ -424,9 +442,14 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
     setSlug("");
     setExcerpt("");
     setSubcategoryId("");
+    setDeskId(null);
+    setManualDeskOverride(false);
     setAuthorName("NationPath Newsroom");
+    setAuthorId(newsDeskAuthorId);
+    setExternalAuthorName("");
     setLanguage("en");
-    setPublishedAt(new Date().toISOString().slice(0, 16));
+    setPublishedAt(new Date(new Date().getTime() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 16));
+    setUserEditedPublishTime(false);
     setScheduledAt("");
     setStatus("approved");
     setTagsText("");
@@ -492,6 +515,128 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [formDirty]);
 
+  useEffect(() => {
+    const loadEligibleAuthors = async () => {
+      if (!token) return;
+      setEligibleAuthorsLoading(true);
+      setEligibleAuthorsError(null);
+      try {
+        // Fetch team members (authors linked to user accounts)
+        const res = await fetch("/api/admin/team?limit=100", { headers: { Authorization: `Bearer ${token}` } });
+        if (!res.ok) { setEligibleAuthorsError(`Team API returned ${res.status}`); return; }
+        const json = await res.json();
+        const members = Array.isArray(json.team) ? json.team : [];
+        const eligible = members.filter((m: any) =>
+          m.isActive &&
+          ["reporter", "editor", "admin", "superadmin"].includes(m.role)
+        ).map((m: any) => ({ id: m.id, name: m.name, email: m.email, role: m.role, isActive: m.isActive }));
+        // Also fetch organizational authors (user_id = NULL) from /api/admin/authors
+        // so they appear in the author dropdown (e.g., NationPath Newsroom)
+        try {
+          const authRes = await fetch("/api/admin/authors", { headers: { Authorization: `Bearer ${token}` } });
+          if (authRes.ok) {
+            const authJson = await authRes.json();
+            const orgAuthors = (Array.isArray(authJson.authors) ? authJson.authors : [])
+              .filter((a: any) => (a.user_id === null || a.userId === null) && (a.is_active !== 0 && a.is_active !== false))
+              .map((a: any) => ({ id: a.id, name: a.name, email: a.email || a.slug, role: "author", isActive: true }));
+            // Merge, avoiding duplicates by id
+            const existingIds = new Set(eligible.map((e: any) => e.id));
+            for (const oa of orgAuthors) {
+              if (!existingIds.has(oa.id)) {
+                eligible.push(oa);
+              }
+            }
+          }
+        } catch { /* ignore org author fetch errors */ }
+        setEligibleAuthors(eligible);
+      } catch {
+        setEligibleAuthorsError("Failed to load eligible authors.");
+      } finally {
+        setEligibleAuthorsLoading(false);
+      }
+    };
+    void loadEligibleAuthors();
+    // Fetch NationPath News Desk org author for fallback
+    (async () => {
+      try {
+        const res = await fetch("/api/admin/authors", { headers: { Authorization: `Bearer ${token}` } });
+        if (res.ok) {
+          const json = await res.json();
+          const orgAuthor = (json.authors || []).find((a: any) => a.slug === "nationpath-newsroom" || a.name === "NationPath Newsroom");
+          if (orgAuthor) {
+            setNewsDeskAuthorId(orgAuthor.id);
+            // If no individual author is currently selected, use the
+            // org author as the default fallback author.
+            setAuthorId((prev) => (prev === null ? orgAuthor.id : prev));
+            setAuthorName((prev) => (prev === "NationPath Newsroom" || !prev ? "NationPath Newsroom" : prev));
+          }
+        }
+      } catch { /* ignore */ }
+    })();
+    // Fetch editorial desks for selector
+    (async () => {
+      try {
+        setDesksLoading(true);
+        const res = await fetch("/api/admin/editorial-desks", { headers: { Authorization: `Bearer ${token}` } });
+        if (res.ok) {
+          const json = await res.json();
+          setDesks(json.desks || []);
+        }
+      } catch { /* ignore */ } finally {
+        setDesksLoading(false);
+      }
+    })();
+  }, [token]);
+
+  // Auto-suggest desk from selected category's desk_id. Subcategory inherits
+  // parent category's desk by default. Manual override is preserved.
+  useEffect(() => {
+    if (manualDeskOverride) return;
+    if (!categoryId) { setDeskId(null); return; }
+    const cat = overview.categories.find((c) => c.id === categoryId);
+    if (cat?.desk_id) { setDeskId(cat.desk_id); } else { setDeskId(null); }
+  }, [categoryId, manualDeskOverride, overview.categories]);
+
+  // Subcategory desk inheritance: when subcategory changes, prefer its desk
+  // if it has one, otherwise fall back to category desk.
+  useEffect(() => {
+    if (manualDeskOverride || !subcategoryId) return;
+    const sub = overview.subcategories.find((s) => s.id === subcategoryId);
+    if (sub?.desk_id) { setDeskId(sub.desk_id); }
+  }, [subcategoryId, manualDeskOverride, overview.subcategories]);
+
+  // Live IST clock: updates every second for the Publish Timestamp helper.
+  // Does NOT overwrite user-edited publish times.
+  useEffect(() => {
+    const updateClock = () => {
+      const now = new Date();
+      const istMs = now.getTime() + 5.5 * 60 * 60 * 1000;
+      setIstClockTime(new Date(istMs).toISOString().slice(0, 16));
+    };
+    updateClock();
+    istClockRef.current = setInterval(updateClock, 1000);
+    return () => {
+      if (istClockRef.current) clearInterval(istClockRef.current);
+    };
+  }, []);
+
+  // Convert an ISO UTC string to an IST "YYYY-MM-DDTHH:MM" input value.
+  function toIstInputValue(iso: string): string {
+    if (!iso) return "";
+    const ts = Date.parse(iso);
+    if (!Number.isFinite(ts)) return "";
+    return new Date(ts + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 16);
+  }
+
+  // Convert an IST "YYYY-MM-DDTHH:MM" input value back to ISO UTC.
+  function fromIstInputValue(value: string): string {
+    if (!value) return "";
+    const local = new Date(`${value}:00.000Z`);
+    if (Number.isNaN(local.getTime())) return "";
+    return new Date(local.getTime() - 5.5 * 60 * 60 * 1000).toISOString();
+  }
+
+
   // Recompute dirty on every render by comparing live field values to the
   // clean snapshot captured on loadForEdit / resetForm. Covers every editable
   // field (category, subcategory, SEO, FAQ, timeline, images, etc.) without
@@ -535,10 +680,15 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
     setExcerpt(art.excerpt);
     setCategoryId(art.categoryId);
     setSubcategoryId(art.subcategoryId || "");
+    setDeskId(art.deskId || null);
+    setManualDeskOverride(!!art.deskId);
     setAuthorName(art.authorName || "NationPath Newsroom");
+    setAuthorId(art.authorId || newsDeskAuthorId);
+    setExternalAuthorName(art.authorId ? "" : art.authorName || "");
     setLanguage(art.language || "en");
     setFormDirty(false);
-    setPublishedAt(art.publishedAt ? art.publishedAt.slice(0, 16) : new Date().toISOString().slice(0, 16));
+    setPublishedAt(art.publishedAt ? toIstInputValue(art.publishedAt) : new Date(new Date().getTime() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 16));
+    setUserEditedPublishTime(false);
     setScheduledAt(art.scheduledAt ? art.scheduledAt.slice(0, 16) : "");
     setStatus((art.status === "rejected" ? "draft" : art.status) || "approved");
     setTagsText(asArray(art.tags).join(", "));
@@ -706,9 +856,11 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
       language,
       categoryId: categoryId || overview.categories[0]?.id,
       subcategoryId: subcategoryId || undefined,
+      deskId: deskId || undefined,
       authorName: authorName.trim() || undefined,
-      publishedAt: publishedAt ? new Date(publishedAt).toISOString() : undefined,
-      scheduledAt: scheduledAt ? new Date(scheduledAt).toISOString() : undefined,
+      authorId: authorId || undefined,
+      publishedAt: publishedAt ? fromIstInputValue(publishedAt) : undefined,
+      scheduledAt: scheduledAt ? fromIstInputValue(scheduledAt) : undefined,
       status: "draft",
       contentOrigin,
       tags: tags.length > 0 ? tags : undefined,
@@ -1048,9 +1200,15 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
       language,
       categoryId: categoryId || overview.categories[0]?.id,
       subcategoryId: subcategoryId || undefined,
+      deskId: deskId || undefined,
       authorName: authorName.trim() || undefined,
-      publishedAt: publishedAt ? new Date(publishedAt).toISOString() : undefined,
-      scheduledAt: scheduledAt ? new Date(scheduledAt).toISOString() : undefined,
+      authorId: authorId || undefined,
+      publishedAt: status === "approved" && !userEditedPublishTime
+        ? fromIstInputValue(istClockTime || publishedAt)
+        : publishedAt
+          ? fromIstInputValue(publishedAt)
+          : undefined,
+      scheduledAt: scheduledAt ? fromIstInputValue(scheduledAt) : undefined,
       status,
       contentOrigin,
       tags: tags.length > 0 ? tags : undefined,
@@ -1169,6 +1327,12 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
       setPublishProgress(0);
       setPublishError("");
       void reload();
+      // Auto-close the Article Creation Studio panel after successful publish.
+      // Only close for "approved" (Publish Live) or "pending" (Scheduled) status, not for drafts.
+      if (status === "approved" || (status === "pending" && !!scheduledAt)) {
+        setEditorModalOpen(false);
+        resetForm();
+      }
     }, 1200);
   };
 
@@ -1690,7 +1854,7 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
                   value={language}
                   onChange={(e) => setLanguage(e.target.value as SupportedLanguage)}
                   aria-label="Primary Language"
-                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs bg-slate-50 font-semibold focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs bg-slate-50 focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
                 >
                   {SUPPORTED_LANGUAGES.map((l) => (
                     <option key={l.code} value={l.code}>
@@ -1709,7 +1873,7 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
                     setCategoryId(e.target.value);
                     setSubcategoryId("");
                   }}
-                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs bg-slate-50 focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs bg-slate-50 focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
                 >
                   {overview.categories.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -1730,7 +1894,7 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
                 <select
                   value={subcategoryId}
                   onChange={(e) => setSubcategoryId(e.target.value)}
-                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs bg-slate-50 focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs bg-slate-50 focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
                 >
                   <option value="">— Subcategory —</option>
                   {availableSubs.map((s) => (
@@ -1744,13 +1908,103 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
                 <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
                   Author <span className="text-xs font-normal text-slate-400 ml-1">optional</span>
                 </label>
-                <input
-                  type="text"
-                  value={authorName}
-                  onChange={(e) => setAuthorName(e.target.value)}
-                  placeholder="Byline / Reporter"
-                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
+                {/* Searchable dropdown of eligible Editorial Team users */}
+                <div className="relative">
+                  <select
+                    value={authorId || ""}
+                    onChange={(e) => {
+                      const selectedId = e.target.value;
+                       if (!selectedId) {
+                         setAuthorId(newsDeskAuthorId);
+                         setAuthorName("NationPath Newsroom");
+                         setExternalAuthorName("");
+                         return;
+                       }
+                      const selected = eligibleAuthors.find((a) => a.id === selectedId);
+                      if (selected) {
+                        setAuthorId(selected.id);
+                        setAuthorName(selected.name);
+                        setExternalAuthorName("");
+                      }
+                    }}
+                    className="rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition bg-slate-50"
+                  >
+                    <option value="">— Select Editorial Team member —</option>
+                    {eligibleAuthorsLoading && <option disabled>Loading authors…</option>}
+                    {eligibleAuthorsError && <option disabled>{eligibleAuthorsError}</option>}
+                    {!eligibleAuthorsLoading && !eligibleAuthorsError &&
+                      eligibleAuthors
+                        .filter((a) =>
+                          !authorSearch ||
+                          a.name.toLowerCase().includes(authorSearch.toLowerCase()) ||
+                          a.email.toLowerCase().includes(authorSearch.toLowerCase())
+                        )
+                        .map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name} ({a.email}) · {a.role}
+                          </option>
+                        ))}
+                  </select>
+                  {authorId && (
+                    <button
+                      type="button"
+                      onClick={() => { setAuthorId(newsDeskAuthorId); setAuthorName("NationPath Newsroom"); setExternalAuthorName(""); }}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-slate-500 hover:text-slate-700"
+                      aria-label="Clear author"
+                    >
+                      ✕
+                    </button>
+                  )}
+                  <input
+                    type="text"
+                    value={authorSearch}
+                    onChange={(e) => setAuthorSearch(e.target.value)}
+                    placeholder="Search authors…"
+                    className="mt-1 w-full text-xs border-t border-slate-200 px-3 py-1 focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition bg-slate-50"
+                  />
+                </div>
+                {/* External / guest author entry */}
+                <div className="relative mt-2">
+                  <label className="block text-[9px] font-bold uppercase tracking-wider text-slate-400 mb-1">
+                    External / Guest Author
+                  </label>
+                  <input
+                    type="text"
+                    value={externalAuthorName}
+                    onChange={(e) => {
+                      setExternalAuthorName(e.target.value);
+                      setAuthorName(e.target.value);
+                      setAuthorId(null);
+                    }}
+                  placeholder="External byline (not in Editorial Team)"
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
                 />
+                </div>
+              </div>
+              <div className="relative">
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                  Editorial Desk <span className="text-indigo-500 text-xs font-bold ml-1">optional</span>
+                </label>
+                <select
+                  value={deskId || ""}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setDeskId(val || null);
+                    setManualDeskOverride(!!val);
+                  }}
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs bg-slate-50 focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
+                >
+                  <option value="">— Suggested desk from category —</option>
+                  {desksLoading && <option disabled>Loading desks…</option>}
+                  {!desksLoading && desks.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} ({d.status})
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[9px] text-slate-400 mt-1">
+                  Subcategory inherits parent category&apos;s desk by default. Override manually if needed.
+                </p>
               </div>
               <div className="relative">
                 <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
@@ -1759,7 +2013,7 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
                 <select
                   value={status}
                   onChange={(e) => setStatus(e.target.value as typeof status)}
-                  className="rounded-lg border border-slate-200 px-3 py-2 text-xs bg-slate-50 font-semibold focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
+                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs bg-slate-50 font-semibold focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
                 >
                   <option value="approved">Publish Live (Approved)</option>
                   <option value="pending">Pending Review</option>
@@ -1769,7 +2023,7 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 min-w-0">
               <div className="relative">
                 <input
                   type="text"
@@ -1788,10 +2042,18 @@ export function PostsManagerModule({ overview, token, showToast, reload }: Modul
                 <input
                   type="datetime-local"
                   value={publishedAt}
-                  onChange={(e) => setPublishedAt(e.target.value)}
+                  onChange={(e) => {
+                    setPublishedAt(e.target.value);
+                    setUserEditedPublishTime(true);
+                    setFormDirty(true);
+                  }}
                   className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-mono text-slate-800 focus:border-[var(--admin-primary)] focus:ring-1 focus:ring-[var(--admin-primary)] focus:outline-none transition"
                 />
-                <p className="text-[10px] text-slate-400 mt-1">Stored in UTC · displayed in Asia/Kolkata</p>
+                <p className="text-[10px] text-slate-400 mt-1">
+                  {userEditedPublishTime
+                    ? "Manually set · stored in UTC"
+                    : `Live IST: ${istClockTime || "—"} · stored in UTC`}
+                </p>
               </div>
               <div className="relative">
                 <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
@@ -6200,6 +6462,12 @@ export function AdsAdvertisersModule({ overview, token, showToast, reload }: Mod
 export function UsersRevenueModule({ overview, token, showToast, reload }: ModuleCtxProps) {
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState<"all" | UserRole>("all");
+  const [userSegment, setUserSegment] = useState<"all" | "paid" | "team">("all");
+  const [authorModalOpen, setAuthorModalOpen] = useState(false);
+  const [authorModalUserId, setAuthorModalUserId] = useState<string | null>(null);
+  const [authorModalMode, setAuthorModalMode] = useState<"create" | "edit">("create");
+  const [authorForm, setAuthorForm] = useState({ name: "", slug: "", designation: "", bio: "", avatar: "", beat: "", publicProfile: true });
+  const [linkedAuthors, setLinkedAuthors] = useState<Record<string, any>>({});
   const [newName, setNewName] = useState("");
   const [newEmail, setNewEmail] = useState("");
   const [newMobile, setNewMobile] = useState("");
@@ -6263,7 +6531,93 @@ export function UsersRevenueModule({ overview, token, showToast, reload }: Modul
     }
   };
 
+  const loadLinkedAuthor = async (userId: string) => {
+    try {
+      const res = await fetch(`/api/admin/authors?user_id=${encodeURIComponent(userId)}`, { headers: { Authorization: `Bearer ${token}` } });
+      if (res.ok) {
+        const json = await res.json();
+        setLinkedAuthors((prev) => ({ ...prev, [userId]: json.author || null }));
+      }
+    } catch { /* ignore */ }
+  };
+
+  const openAuthorModal = (userId: string, user: any, mode: "create" | "edit") => {
+    setAuthorModalUserId(userId);
+    setAuthorModalMode(mode);
+    if (mode === "create") {
+      setAuthorForm({ name: user.name || "", slug: (user.name || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""), designation: "", bio: "", avatar: user.avatar || "", beat: "", publicProfile: true });
+    } else {
+      const a = linkedAuthors[userId];
+      setAuthorForm({ name: a?.name || user.name || "", slug: a?.slug || "", designation: a?.designation || "", bio: a?.bio || "", avatar: a?.avatar || user.avatar || "", beat: a?.beat || "", publicProfile: a?.public_profile === 1 });
+    }
+    setAuthorModalOpen(true);
+  };
+
+  const [pwResetUserId, setPwResetUserId] = useState<string | null>(null);
+  const [pwResetNew, setPwResetNew] = useState("");
+  const [pwResetConfirm, setPwResetConfirm] = useState("");
+  const [pwResetError, setPwResetError] = useState<string | null>(null);
+  const [pwResetSaving, setPwResetSaving] = useState(false);
+
+  const handleAdminPasswordChange = async () => {
+    if (!pwResetUserId) return;
+    setPwResetError(null);
+    if (pwResetNew.length < 8) { setPwResetError("Password must be at least 8 characters."); return; }
+    if (pwResetNew !== pwResetConfirm) { setPwResetError("Passwords do not match."); return; }
+    setPwResetSaving(true);
+    try {
+      const res = await fetch(`/api/admin/users/${pwResetUserId}/password`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ newPassword: pwResetNew }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        showToast("Password changed successfully. No email sent.");
+        setPwResetUserId(null); setPwResetNew(""); setPwResetConfirm("");
+      } else {
+        setPwResetError(json.error || "Password change failed.");
+      }
+    } catch { setPwResetError("Network error."); }
+    finally { setPwResetSaving(false); }
+  };
+
+  const handleSaveAuthor = async () => {
+    if (!authorModalUserId) return;
+    const user = overview.users.find((u) => u.id === authorModalUserId);
+    try {
+      if (authorModalMode === "create") {
+        const res = await fetch("/api/admin/authors", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ userId: authorModalUserId, name: authorForm.name, slug: authorForm.slug, designation: authorForm.designation, bio: authorForm.bio, avatar: authorForm.avatar, beat: authorForm.beat, publicProfile: authorForm.publicProfile }),
+        });
+        const json = await res.json();
+        if (res.ok) { showToast("Author profile created and linked."); await loadLinkedAuthor(authorModalUserId); await reload(); }
+        else showToast(json.error || "Failed to create author.");
+      } else {
+        const a = linkedAuthors[authorModalUserId];
+        if (!a) { showToast("No linked author found."); return; }
+        const res = await fetch(`/api/admin/authors/${a.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ name: authorForm.name, slug: authorForm.slug, designation: authorForm.designation, bio: authorForm.bio, avatar: authorForm.avatar, beat: authorForm.beat, publicProfile: authorForm.publicProfile }),
+        });
+        if (res.ok) { showToast("Author profile updated."); await loadLinkedAuthor(authorModalUserId); await reload(); }
+        else { const json = await res.json().catch(() => ({})); showToast(json.error || "Failed to update author."); }
+      }
+    } catch { showToast("Network error."); }
+    setAuthorModalOpen(false);
+  };
   const filteredUsers = overview.users.filter((u) => {
+    if (userSegment === "paid") {
+      const isTeamRole = ["superadmin", "admin", "editor", "reporter"].includes(u.role);
+      if (isTeamRole) return false;
+      if ((u.subscriptionTier || "free") === "free") return false;
+    }
+    if (userSegment === "team") {
+      if (!["superadmin", "admin", "editor", "reporter"].includes(u.role)) return false;
+    }
     if (roleFilter !== "all" && u.role !== roleFilter) return false;
     if (search.trim()) {
       const q = search.toLowerCase();
@@ -6275,6 +6629,14 @@ export function UsersRevenueModule({ overview, token, showToast, reload }: Modul
     }
     return true;
   });
+
+  useEffect(() => {
+    if (userSegment === "team" || userSegment === "all") {
+      overview.users
+        .filter((u) => ["superadmin", "admin", "editor", "reporter"].includes(u.role))
+        .forEach((u) => loadLinkedAuthor(u.id));
+    }
+  }, [userSegment, overview.users]);
 
   const totalRevenueInr = overview.subscriptions.reduce((s, sub) => s + sub.amountInr, 0);
 
@@ -6328,6 +6690,24 @@ export function UsersRevenueModule({ overview, token, showToast, reload }: Modul
         </div>
       </form>
 
+      {/* Segment Tabs: All / Paid Users / Team Users */}
+      <div className="flex gap-2 mb-4">
+        {(["all", "paid", "team"] as const).map((seg) => (
+          <button
+            key={seg}
+            type="button"
+            onClick={() => setUserSegment(seg)}
+            className={`px-4 py-1.5 text-xs font-bold rounded-lg border transition-colors ${
+              userSegment === seg
+                ? "bg-[var(--admin-primary)] text-white border-[var(--admin-primary)]"
+                : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+            }`}
+          >
+            {seg === "all" ? "All Users" : seg === "paid" ? "Paid Users" : "Team Users"}
+          </button>
+        ))}
+      </div>
+
       {/* Users Table */}
       <section className="admin-card p-6 space-y-4 overflow-x-auto">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -6361,8 +6741,9 @@ export function UsersRevenueModule({ overview, token, showToast, reload }: Modul
             <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
               <th className="py-2.5 pr-4">Name</th>
               <th className="py-2.5 pr-4">Email / Mobile</th>
-              <th className="py-2.5 pr-4">Role</th>
-              <th className="py-2.5 pr-4">Astro Free Quota</th>
+               <th className="py-2.5 pr-4">Role</th>
+               <th className="py-2.5 pr-4">Author Profile</th>
+               <th className="py-2.5 pr-4">Astro Free Quota</th>
               <th className="py-2.5">Plan Tier</th>
             </tr>
           </thead>
@@ -6386,8 +6767,30 @@ export function UsersRevenueModule({ overview, token, showToast, reload }: Modul
                     <option value="advertiser">advertiser</option>
                     <option value="user">user</option>
                   </select>
-                </td>
-                <td className="py-3 pr-4 font-mono text-xs tabular-nums">
+                 </td>
+                 <td className="py-3 pr-4 text-xs">
+                   {["superadmin", "admin", "editor", "reporter"].includes(u.role) ? (
+                     linkedAuthors[u.id] ? (
+                       <div className="space-y-1">
+                         <span className="inline-block px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 font-semibold">Linked</span>
+                         <div className="text-slate-600">{linkedAuthors[u.id].name} ({linkedAuthors[u.id].slug})</div>
+                         <div className="flex gap-1">
+                           <button type="button" onClick={() => openAuthorModal(u.id, u, "edit")} className="text-[11px] text-blue-600 hover:underline">Edit</button>
+                         </div>
+                       </div>
+                     ) : (
+                       <div className="space-y-1">
+                         <span className="inline-block px-2 py-0.5 rounded bg-slate-100 text-slate-500 font-semibold">Not Linked</span>
+                         <div className="flex gap-1">
+                           <button type="button" onClick={() => openAuthorModal(u.id, u, "create")} className="text-[11px] text-blue-600 hover:underline">Create</button>
+                         </div>
+                       </div>
+                     )
+                   ) : (
+                     <span className="text-slate-400">N/A</span>
+                   )}
+                 </td>
+                 <td className="py-3 pr-4 font-mono text-xs tabular-nums">
                   <span>{u.freeChartsUsed} / {u.freeChartLimit}</span>
                   {u.freeChartsUsed > 0 && (
                     <button
@@ -6409,12 +6812,63 @@ export function UsersRevenueModule({ overview, token, showToast, reload }: Modul
                     <option value="monthly_199">Pro Monthly (₹199)</option>
                     <option value="yearly_1999">Pro Yearly (₹1,999)</option>
                   </select>
+                  {["superadmin", "admin", "editor", "reporter"].includes(u.role) && (
+                    <button
+                      type="button"
+                      onClick={() => { setPwResetUserId(u.id); setPwResetNew(""); setPwResetConfirm(""); setPwResetError(null); }}
+                      className="ml-2 text-[11px] font-sans font-semibold text-[#B45309] hover:underline"
+                      title="Change team member password (no email)"
+                    >
+                      Reset Password
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </section>
+
+      {/* Author Linking Modal */}
+      {authorModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
+          <div className="bg-white rounded-xl p-6 w-full max-w-md space-y-4 shadow-xl">
+            <h3 className="text-lg font-bold">{authorModalMode === "create" ? "Create Author Profile" : "Edit Author Profile"}</h3>
+            <input className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" placeholder="Name" value={authorForm.name} onChange={(e) => setAuthorForm({ ...authorForm, name: e.target.value })} />
+            <input className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" placeholder="Slug" value={authorForm.slug} onChange={(e) => setAuthorForm({ ...authorForm, slug: e.target.value })} />
+            <input className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" placeholder="Designation" value={authorForm.designation} onChange={(e) => setAuthorForm({ ...authorForm, designation: e.target.value })} />
+            <textarea className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" placeholder="Bio" value={authorForm.bio} onChange={(e) => setAuthorForm({ ...authorForm, bio: e.target.value })} />
+            <input className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" placeholder="Beat" value={authorForm.beat} onChange={(e) => setAuthorForm({ ...authorForm, beat: e.target.value })} />
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={authorForm.publicProfile} onChange={(e) => setAuthorForm({ ...authorForm, publicProfile: e.target.checked })} />
+              Public Profile
+            </label>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setAuthorModalOpen(false)} className="px-4 py-2 text-sm rounded-lg border border-slate-200">Cancel</button>
+              <button type="button" onClick={handleSaveAuthor} className="px-4 py-2 text-sm rounded-lg bg-[var(--admin-primary)] text-white">Save</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Password Reset Modal (email-free, admin-managed) */}
+      {pwResetUserId && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
+          <div className="bg-white rounded-xl p-6 w-full max-w-md space-y-4 shadow-xl">
+            <h3 className="text-lg font-bold">Change Team Member Password</h3>
+            <p className="text-xs text-slate-600">Set a new password directly. No email will be sent to the team member.</p>
+            <input type="password" className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" placeholder="New password (min 8 chars)" value={pwResetNew} onChange={(e) => setPwResetNew(e.target.value)} />
+            <input type="password" className="w-full rounded-lg border border-slate-200 px-3 py-2 text-sm" placeholder="Confirm new password" value={pwResetConfirm} onChange={(e) => setPwResetConfirm(e.target.value)} />
+            {pwResetError && <p className="text-xs text-red-600">{pwResetError}</p>}
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => { setPwResetUserId(null); setPwResetNew(""); setPwResetConfirm(""); }} className="px-4 py-2 text-sm rounded-lg border border-slate-200">Cancel</button>
+              <button type="button" onClick={handleAdminPasswordChange} disabled={pwResetSaving} className="px-4 py-2 text-sm rounded-lg bg-[var(--admin-primary)] text-white disabled:opacity-50">
+                {pwResetSaving ? "Saving..." : "Change Password"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Revenue Ledger */}
       <section className="admin-card p-6 space-y-3">
@@ -6543,7 +6997,6 @@ export function AnalyticsReportersModule({
 
 // ============================================================================
 // 13. NEWSLETTER CAMPAIGNS, SUBSCRIBERS & GRIEVANCE DESK
-// ============================================================================
 export function NewsletterGrievanceModule({ overview, token, showToast, reload }: ModuleCtxProps) {
   const [newSubEmail, setNewSubEmail] = useState("");
   const [subject, setSubject] = useState("");
