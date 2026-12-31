@@ -1889,7 +1889,7 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
               let filtered = pool.filter((a) => isPublicArticleVisible(a));
               if (topicSlug) {
                 filtered = filtered.filter((a) =>
-                  (a.tags || []).some(
+                  (Array.isArray(a.tags) ? a.tags : []).some(
                     (t) =>
                       t.toLowerCase() === topicSlug ||
                       t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") === topicSlug
@@ -1903,7 +1903,7 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
                     a.excerpt.toLowerCase().includes(q) ||
                     (a.category?.name || "").toLowerCase().includes(q) ||
                     (a.subcategory?.name || "").toLowerCase().includes(q) ||
-                    (a.tags || []).some((t) => t.toLowerCase().includes(q))
+                    (Array.isArray(a.tags) ? a.tags : []).some((t) => t.toLowerCase().includes(q))
                 );
               }
               pool = filtered;
@@ -1959,7 +1959,7 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
 
     if (topicSlug) {
       list = list.filter((a) =>
-        (a.tags || []).some(
+        (Array.isArray(a.tags) ? a.tags : []).some(
           (t) =>
             t.toLowerCase() === topicSlug ||
             t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") === topicSlug
@@ -1974,7 +1974,7 @@ export async function handleEdgeRequest(request: Request, env: CloudflareEnv): P
           a.excerpt.toLowerCase().includes(q) ||
           (a.category?.name || "").toLowerCase().includes(q) ||
           (a.subcategory?.name || "").toLowerCase().includes(q) ||
-          (a.tags || []).some((t) => t.toLowerCase().includes(q))
+          (Array.isArray(a.tags) ? a.tags : []).some((t) => t.toLowerCase().includes(q))
       );
     }
 

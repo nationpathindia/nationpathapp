@@ -375,7 +375,7 @@ export function NewsHomePage() {
           loc.excerpt.toLowerCase().includes(lowerQuery) ||
           a.title.toLowerCase().includes(lowerQuery) ||
           a.category?.name.toLowerCase().includes(lowerQuery) ||
-          (a.tags || []).some((t) => t.toLowerCase().includes(lowerQuery))
+          (Array.isArray(a.tags) ? a.tags : []).some((t) => t.toLowerCase().includes(lowerQuery))
         );
       })
     : data.articles;

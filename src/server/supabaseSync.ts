@@ -294,12 +294,20 @@ export function mapDbArticleRow(
       const raw = row.tags;
       if (Array.isArray(raw)) return (raw as unknown as string[]);
       if (typeof raw === "string") {
+        const trimmed = raw.trim();
+        if (trimmed === "") return [];
         try {
-          const parsed = JSON.parse(raw);
-          return Array.isArray(parsed) ? (parsed as unknown as string[]) : [];
-        } catch {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) return parsed as unknown as string[];
+          if (typeof parsed === "string") return [parsed];
+          if (parsed && typeof parsed === "object") return Object.values(parsed as Record<string, unknown>).filter((v) => typeof v === "string") as string[];
           return [];
+        } catch {
+          return trimmed.split(/[,\n]/).map((t) => t.trim()).filter(Boolean);
         }
+      }
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        return Object.values(raw as Record<string, unknown>).filter((v) => typeof v === "string") as string[];
       }
       return [];
     })(),
