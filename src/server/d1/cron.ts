@@ -453,4 +453,31 @@ export async function runEdgeCronTasksD1(db: D1Database, env: { GEMINI_API_KEY?:
       }
     }
   } catch { /* non-fatal: article retention cron tick */ }
+
+  // ------------------------------------------------------------------
+  // Rollup generation — aggregate analytics_events into analytics_daily_rollups
+  // (idempotent: deterministic stat_key, ON CONFLICT DO UPDATE)
+  // ------------------------------------------------------------------
+  try {
+    const eventRows = await db.prepare(
+      "SELECT stat_date_ist, COUNT(*) AS views, COUNT(DISTINCT visitor_hash) AS sessions " +
+      "FROM analytics_events GROUP BY stat_date_ist"
+    ).all<{ stat_date_ist: string; views: number; sessions: number }>();
+    const nowIso = new Date().toISOString();
+    for (const r of (eventRows.results ?? [])) {
+      const dateKey = String(r.stat_date_ist ?? "").trim();
+      if (!dateKey || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) continue;
+      const statKey = `daily_total:${dateKey}`;
+      const statDate = `"${dateKey}T00:00:00.000Z"`;
+      await analytics.upsertRollup({
+        stat_key: statKey,
+        stat_date: statDate,
+        scope: "daily_total",
+        views: Number(r.views ?? 0),
+        unique_sessions: Number(r.sessions ?? 0),
+        clicks: 0,
+        shares: 0,
+      });
+    }
+  } catch { /* non-fatal: rollup aggregation cron tick */ }
 }
