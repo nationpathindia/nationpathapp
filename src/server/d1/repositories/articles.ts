@@ -116,7 +116,7 @@ export class ArticlesRepository extends D1Repository {
       where.push("a.subcategory_id = ?");
       params.push(subcategoryId);
     }
-    const _selectCols = PRENDER_LIST_COLS.split(",").map((c: string) => c.trim()).filter((c: string) => _cols.size === 0 || _cols.has(c)).map((c: string) => (c === "id" ? "a.id" : c)).join(",");
+    const _selectCols = PRENDER_LIST_COLS.split(",").map((c: string) => c.trim()).filter((c: string) => _cols.size === 0 || _cols.has(c)).map((c: string) => (c === "id" ? "a.id" : `a.${c}`)).join(",");
     const sql = `SELECT ${_selectCols},
         c.slug AS category_slug,
         c.name AS category_name,
