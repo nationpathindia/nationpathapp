@@ -1040,7 +1040,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
           "SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pendingArticles, " +
           "SUM(CASE WHEN status IN ('approved','published') AND (COALESCE(breaking,0) = 1 OR COALESCE(flash,0) = 1) THEN 1 ELSE 0 END) AS breakingCount, " +
           "COALESCE(SUM(views),0) AS totalViews, " +
-          "SUM(CASE WHEN status IN ('approved','published') AND published_at IS NOT NULL AND published_at >= ? AND published_at < ? THEN 1 ELSE 0 END) AS publishedToday, " +
+          "SUM(CASE WHEN status IN ('approved','published') AND published_at IS NOT NULL AND REPLACE(published_at, '\"', '') >= ? AND REPLACE(published_at, '\"', '') < ? THEN 1 ELSE 0 END) AS publishedToday, " +
           "SUM(CASE WHEN status = 'scheduled' THEN 1 ELSE 0 END) AS scheduledArticles, " +
           "(SELECT COUNT(*) FROM users WHERE COALESCE(is_active,1) = 1) AS totalUsers, " +
           "(SELECT COUNT(DISTINCT user_id) FROM subscriptions WHERE status = 'active') AS proSubscribers, " +
