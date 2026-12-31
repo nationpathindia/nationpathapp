@@ -192,8 +192,8 @@ export async function handleContributorsApi(db: D1Database, req: Request, url: U
 
     const sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
     const thirtyDaysAgo = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
-    const views7d = await db.prepare("SELECT COALESCE(SUM(views),0) AS s FROM articles WHERE COALESCE(is_deleted,0) != 1 AND author_name = ? AND COALESCE(published_at,created_at) >= ?").bind(authorName, sevenDaysAgo).first<{ s: number }>();
-    const views30d = await db.prepare("SELECT COALESCE(SUM(views),0) AS s FROM articles WHERE COALESCE(is_deleted,0) != 1 AND author_name = ? AND COALESCE(published_at,created_at) >= ?").bind(authorName, thirtyDaysAgo).first<{ s: number }>();
+    const views7d = await db.prepare("SELECT COALESCE(SUM(views),0) AS s FROM articles WHERE COALESCE(is_deleted,0) != 1 AND author_name = ? AND REPLACE(COALESCE(published_at,created_at), '\"', '') >= ?").bind(authorName, sevenDaysAgo).first<{ s: number }>();
+    const views30d = await db.prepare("SELECT COALESCE(SUM(views),0) AS s FROM articles WHERE COALESCE(is_deleted,0) != 1 AND author_name = ? AND REPLACE(COALESCE(published_at,created_at), '\"', '') >= ?").bind(authorName, thirtyDaysAgo).first<{ s: number }>();
 
     // Recent articles
     const recentArticles = await db.prepare("SELECT id, title, slug, status, views, published_at, created_at FROM articles WHERE COALESCE(is_deleted,0) != 1 AND author_name = ? ORDER BY COALESCE(published_at,created_at) DESC LIMIT 10").bind(authorName).all<any>();
@@ -275,7 +275,7 @@ export async function handleContributorsApi(db: D1Database, req: Request, url: U
     const viewsPerDay = await db.prepare(`
       SELECT stat_date AS day, SUM(views) AS v
       FROM analytics_daily_rollups
-      WHERE scope = 'daily_total' AND stat_date >= ?
+      WHERE scope = 'daily_total' AND REPLACE(stat_date, '\"', '') >= ?
       GROUP BY stat_date ORDER BY stat_date ASC
     `).bind(since).all<any>();
 

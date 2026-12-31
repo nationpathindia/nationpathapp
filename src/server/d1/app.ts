@@ -1000,7 +1000,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
     const days = Number(url.searchParams.get("days") ?? 30);
     const since = new Date(Date.now() - days * 86400000).toISOString();
     const rows = await repo.all<{ stat_key: string; stat_date: string; views: number }>(
-      "SELECT stat_key, stat_date, views FROM analytics_daily_rollups WHERE stat_date >= ? ORDER BY stat_date DESC",
+      "SELECT stat_key, stat_date, views FROM analytics_daily_rollups WHERE REPLACE(stat_date, '\"', '') >= ? ORDER BY stat_date DESC",
       [since.slice(0, 10)]
     );
     const total = rows.reduce((s, r) => s + (r.views || 0), 0);
