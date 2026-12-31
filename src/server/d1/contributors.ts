@@ -52,7 +52,7 @@ export async function handleContributorsApi(db: D1Database, req: Request, url: U
     const totalContributors = await db.prepare("SELECT COUNT(DISTINCT author_name) AS c FROM articles WHERE COALESCE(is_deleted,0) != 1 AND author_name IS NOT NULL AND author_name != '' AND author_name NOT IN ('NationPath Editorial')").first<{ c: number }>();
 
     // Active contributors (published at least one in last 30 days)
-    const activeContributors = await db.prepare("SELECT COUNT(DISTINCT author_name) AS c FROM articles WHERE COALESCE(is_deleted,0) != 1 AND author_name IS NOT NULL AND author_name != '' AND author_name NOT IN ('NationPath Editorial') AND status IN ('approved','published') AND COALESCE(published_at,created_at) >= ?").bind(thirtyDaysAgo).first<{ c: number }>();
+    const activeContributors = await db.prepare("SELECT COUNT(DISTINCT author_name) AS c FROM articles WHERE COALESCE(is_deleted,0) != 1 AND author_name IS NOT NULL AND author_name != '' AND author_name NOT IN ('NationPath Editorial') AND status IN ('approved','published') AND REPLACE(COALESCE(published_at,created_at), '\"', '') >= ?").bind(thirtyDaysAgo).first<{ c: number }>();
 
     // Articles published
     const articlesPublished = await db.prepare("SELECT COUNT(*) AS c FROM articles WHERE COALESCE(is_deleted,0) != 1 AND status IN ('approved','published')").first<{ c: number }>();
@@ -61,16 +61,16 @@ export async function handleContributorsApi(db: D1Database, req: Request, url: U
     const totalViews = await db.prepare("SELECT COALESCE(SUM(views),0) AS s FROM articles WHERE COALESCE(is_deleted,0) != 1").first<{ s: number }>();
 
     // Views last 7 days — A: lifetime views on articles published within window
-    const lifetimeViewsArticles7d = await db.prepare("SELECT COALESCE(SUM(views),0) AS s FROM articles WHERE COALESCE(is_deleted,0) != 1 AND COALESCE(published_at,created_at) >= ?").bind(sevenDaysAgo).first<{ s: number }>();
+    const lifetimeViewsArticles7d = await db.prepare("SELECT COALESCE(SUM(views),0) AS s FROM articles WHERE COALESCE(is_deleted,0) != 1 AND REPLACE(COALESCE(published_at,created_at), '\"', '') >= ?").bind(sevenDaysAgo).first<{ s: number }>();
 
     // Views last 7 days — B: views actually received within window (from rollups, UNKNOWN if no data)
-    const viewsReceived7d = await db.prepare("SELECT COALESCE(SUM(views),0) AS s FROM analytics_daily_rollups WHERE scope='daily_total' AND stat_date >= ?").bind(sevenDaysAgo).first<{ s: number }>();
+    const viewsReceived7d = await db.prepare("SELECT COALESCE(SUM(views),0) AS s FROM analytics_daily_rollups WHERE scope='daily_total' AND REPLACE(stat_date, '\"', '') >= ?").bind(sevenDaysAgo).first<{ s: number }>();
 
     // Views last 30 days — A: lifetime views on articles published within window
-    const lifetimeViewsArticles30d = await db.prepare("SELECT COALESCE(SUM(views),0) AS s FROM articles WHERE COALESCE(is_deleted,0) != 1 AND COALESCE(published_at,created_at) >= ?").bind(thirtyDaysAgo).first<{ s: number }>();
+    const lifetimeViewsArticles30d = await db.prepare("SELECT COALESCE(SUM(views),0) AS s FROM articles WHERE COALESCE(is_deleted,0) != 1 AND REPLACE(COALESCE(published_at,created_at), '\"', '') >= ?").bind(thirtyDaysAgo).first<{ s: number }>();
 
     // Views last 30 days — B: views actually received within window (from rollups, UNKNOWN if no data)
-    const viewsReceived30d = await db.prepare("SELECT COALESCE(SUM(views),0) AS s FROM analytics_daily_rollups WHERE scope='daily_total' AND stat_date >= ?").bind(thirtyDaysAgo).first<{ s: number }>();
+    const viewsReceived30d = await db.prepare("SELECT COALESCE(SUM(views),0) AS s FROM analytics_daily_rollups WHERE scope='daily_total' AND REPLACE(stat_date, '\"', '') >= ?").bind(thirtyDaysAgo).first<{ s: number }>();
 
     // Active assignments
     const activeAssignments = await db.prepare("SELECT COUNT(*) AS c FROM editorial_assignments WHERE status NOT IN ('completed','cancelled')").first<{ c: number }>();

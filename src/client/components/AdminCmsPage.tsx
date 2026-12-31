@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   Activity,
-  BarChart3,
   BookOpen,
   Bot,
   Briefcase,
@@ -86,7 +85,6 @@ import {
   TrafficChart,
   WholeCorpusStrip,
 } from "./AdminDashboardWidgets";
-import { CategoryTrackerModule } from "./CategoryTracker";
 import {
   AudienceIntelligenceModule,
   CategoryIntelligenceModule,
@@ -149,7 +147,6 @@ type AdminSection =
   | "reporter"
   | "ai-studio"
   | "subscription-plans"
-  | "category-tracker"
   | "news-performance"
   | "audience-intelligence"
   | "category-intelligence"
@@ -361,7 +358,6 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
         { id: "live", label: "Live Coverage Desks", icon: <Radio size={16} /> },
     { id: "scheduling", label: "Scheduled Publishing", icon: <Calendar size={16} /> },
     { id: "taxonomy", label: "Categories & Subcategories", icon: <FolderTree size={16} /> },
-    { id: "category-tracker", label: "Category Tracker", icon: <BarChart3 size={16} /> },
   ],
     },
     {
@@ -874,15 +870,6 @@ export function AdminCmsPage({ view, userId, initialSection }: { view?: "profile
             <SubscriptionPlansModule overview={overview} token={token} showToast={showToast} reload={reloadAll} />
               <div className="mt-6"><ModuleAnalyticsPanel token={token} module="subscriptions" title="Subscription & Payment Activity (AN-3)" /></div>
             </>
-          )}
-
-          {/* 13C. INDEPENDENT CATEGORY TRACKER (dedicated module, separate from Dashboard CategoryPerformance panel) */}
-          {section === "category-tracker" && dashboard && overview && (
-            <CategoryTrackerModule
-              categoryPerformance={dashboard.charts?.categoryPerformance ?? []}
-              articles={dashboard.latest ?? []}
-              token={token}
-            />
           )}
 
           {/* 14. NEWSROOM UNIFIED WORKSPACE */}
