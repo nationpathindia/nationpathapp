@@ -2,6 +2,8 @@ import React, { useEffect, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import { DeleteUserDialog } from "./DeleteUserDialog";
+import { NpSkeleton } from "./NpSkeleton";
+import { NpErrorState } from "./NpErrorState";
 
 export function AdminUserProfileView({ userId }: { userId: string }) {
   const { token, navigate, user: currentUser } = useApp();
@@ -19,6 +21,18 @@ export function AdminUserProfileView({ userId }: { userId: string }) {
   const [pwErr, setPwErr] = useState<string | null>(null);
   const [pwMsg, setPwMsg] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [author, setAuthor] = useState<any>(null);
+  const [authorName, setAuthorName] = useState("");
+  const [authorDesignation, setAuthorDesignation] = useState("");
+  const [authorBio, setAuthorBio] = useState("");
+  const [authorExpertise, setAuthorExpertise] = useState("");
+  const [authorLocation, setAuthorLocation] = useState("");
+  const [authorBeat, setAuthorBeat] = useState("");
+  const [authorSocial, setAuthorSocial] = useState("{}");
+  const [authorPublic, setAuthorPublic] = useState(false);
+  const [authorSaving, setAuthorSaving] = useState(false);
+  const [authorMsg, setAuthorMsg] = useState<string | null>(null);
+  const [authorErr, setAuthorErr] = useState<string | null>(null);
 
   const headers = (): Record<string, string> => {
     const h: Record<string, string> = { "Content-Type": "application/json" };
@@ -33,6 +47,7 @@ export function AdminUserProfileView({ userId }: { userId: string }) {
       const j = await res.json();
       if (!res.ok) throw new Error(j.error || "Failed");
       setData(j);
+      await loadAuthor();
       setName(j.user?.name || "");
       setMobile(j.user?.mobile || "");
     } catch (e: any) {
@@ -57,6 +72,90 @@ export function AdminUserProfileView({ userId }: { userId: string }) {
       setErr(e.message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const parseSocialInput = (raw: string): Record<string, string> | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return {};
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+      const out: Record<string, string> = {};
+      for (const [key, value] of Object.entries(parsed)) {
+        if (typeof value !== "string") return null;
+        out[key] = value;
+      }
+      return out;
+    } catch {
+      return null;
+    }
+  };
+
+  const loadAuthor = async () => {
+    setAuthorErr(null);
+    try {
+      const res = await fetch(`/api/admin/authors?user_id=${encodeURIComponent(userId)}`, { headers: headers() });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j.error || "Failed to load author profile");
+      const row = j.author || null;
+      setAuthor(row);
+      if (row) {
+        setAuthorName(row.name || "");
+        setAuthorDesignation(row.designation || "");
+        setAuthorBio(row.bio || "");
+        setAuthorExpertise(row.expertise || "");
+        setAuthorLocation(row.location || "");
+        setAuthorBeat(row.beat || "");
+        setAuthorSocial(row.socialLinks ? JSON.stringify(row.socialLinks, null, 2) : "{}");
+        setAuthorPublic(row.publicProfile === true);
+      } else {
+        setAuthorName(data?.user?.name || "");
+        setAuthorDesignation("");
+        setAuthorBio("");
+        setAuthorExpertise("");
+        setAuthorLocation("");
+        setAuthorBeat("");
+        setAuthorSocial("{}");
+        setAuthorPublic(false);
+      }
+    } catch (e: any) {
+      setAuthorErr(e.message);
+      setAuthor(null);
+    }
+  };
+
+  const saveAuthor = async () => {
+    const social = parseSocialInput(authorSocial);
+    if (!social) {
+      setAuthorErr("Social links must be a JSON object of platform -> URL.");
+      return;
+    }
+    setAuthorSaving(true);
+    setAuthorErr(null);
+    setAuthorMsg(null);
+    try {
+      const fields: any = {
+        designation: authorDesignation,
+        bio: authorBio,
+        expertise: authorExpertise,
+        location: authorLocation,
+        beat: authorBeat,
+        socialLinks: social,
+        publicProfile: authorPublic,
+      };
+      const res = author
+        ? await fetch(`/api/admin/authors/${author.id}`, { method: "PATCH", headers: headers(), body: JSON.stringify(fields) })
+        : await fetch("/api/admin/authors", { method: "POST", headers: headers(), body: JSON.stringify({ userId, name: authorName, ...fields }) });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j.error || "Save failed");
+      setAuthor(j.author);
+      setAuthorMsg(author ? "Author profile updated" : "Author profile created");
+      await load();
+    } catch (e: any) {
+      setAuthorErr(e.message);
+    } finally {
+      setAuthorSaving(false);
     }
   };
 
@@ -90,8 +189,26 @@ export function AdminUserProfileView({ userId }: { userId: string }) {
     <main className="news-container py-10 max-w-4xl mx-auto space-y-6">
       <button type="button" onClick={() => navigate("/admin")} className="text-sm font-semibold text-[#163C80]">← Back to Admin</button>
       <h1 className="news-display">User Profile</h1>
-      {loading && <p>Loading...</p>}
-      {err && <p className="text-red-700">{err}</p>}
+      {loading && (
+        <div className="cms2-card p-6 space-y-4">
+          <NpSkeleton className="h-12" />
+          <NpSkeleton className="h-8" style={{ width: "60%" }} />
+          <NpSkeleton className="h-8" style={{ width: "40%" }} />
+          <NpSkeleton className="h-48" />
+        </div>
+      )}
+      {err && (
+        <NpErrorState
+          type="server_error"
+          variant="inline"
+          retryable
+          onRetry={() => load()}
+          onHome={() => setErr(null)}
+          titleOverride="Unable to load profile"
+          messageOverride={err || "The profile could not be loaded. Please try again."}
+          retryLabel="Retry"
+        />
+      )}
       {msg && <p className="text-green-700 text-sm">{msg}</p>}
       {data?.user && (
         <div className="space-y-4">
@@ -128,6 +245,68 @@ export function AdminUserProfileView({ userId }: { userId: string }) {
                 </button>
               )}
             </div>
+          </div>
+          <div className="border rounded p-4 space-y-3 mt-6">
+            <div className="flex items-center justify-between gap-3">
+              <p className="font-semibold">Author Profile</p>
+              {author?.slug ? (
+                author.publicProfile ? (
+                  <a href={`/authors/${author.slug}`} className="text-xs font-semibold text-[#163C80] hover:underline">View public author profile</a>
+                ) : (
+                  <span className="text-xs text-[#5f6368]">Author profile (private)</span>
+                )
+              ) : null}
+            </div>
+            {authorMsg && <p className="text-sm text-green-700">{authorMsg}</p>}
+            {authorErr && <p className="text-sm text-red-700">{authorErr}</p>}
+            {!author && <p className="text-sm text-[#5f6368]">No author profile is linked to this user. Create one to manage their public profile.</p>}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {!author && (
+                <label className="block text-sm font-semibold">Author name
+                  <input className="mt-1 w-full border rounded px-3 py-2" value={authorName} onChange={(e) => setAuthorName(e.target.value)} />
+                </label>
+              )}
+              <label className="block text-sm font-semibold">Designation
+                <input className="mt-1 w-full border rounded px-3 py-2" value={authorDesignation} onChange={(e) => setAuthorDesignation(e.target.value)} />
+              </label>
+              <label className="block text-sm font-semibold">Expertise
+                <input className="mt-1 w-full border rounded px-3 py-2" value={authorExpertise} onChange={(e) => setAuthorExpertise(e.target.value)} placeholder="Comma or semicolon separated" />
+              </label>
+              <label className="block text-sm font-semibold">Location
+                <input className="mt-1 w-full border rounded px-3 py-2" value={authorLocation} onChange={(e) => setAuthorLocation(e.target.value)} />
+              </label>
+              <label className="block text-sm font-semibold">Beat
+                <input className="mt-1 w-full border rounded px-3 py-2" value={authorBeat} onChange={(e) => setAuthorBeat(e.target.value)} />
+              </label>
+              <label className="block text-sm font-semibold sm:col-span-2">Bio
+                <textarea className="mt-1 w-full border rounded px-3 py-2" rows={3} value={authorBio} onChange={(e) => setAuthorBio(e.target.value)} />
+              </label>
+              <label className="block text-sm font-semibold sm:col-span-2">Social links (JSON)
+                <textarea className="mt-1 w-full border rounded px-3 py-2 font-mono text-xs" rows={3} value={authorSocial} onChange={(e) => setAuthorSocial(e.target.value)} placeholder={'{"twitter":"@handle","website":"https://example.com"}'} />
+              </label>
+            </div>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={authorPublic} onChange={(e) => setAuthorPublic(e.target.checked)} />
+              Public author profile
+            </label>
+            <div className="flex flex-wrap items-center gap-3">
+              <button type="button" onClick={saveAuthor} disabled={authorSaving} className="px-5 py-2.5 rounded-lg bg-[#163C80] text-white text-sm font-semibold disabled:opacity-50">
+                {authorSaving ? "Saving..." : author ? "Save author profile" : "Create author profile"}
+              </button>
+              {author?.publicProfile && author?.slug && (
+                <a href={`/authors/${author.slug}`} className="px-4 py-2.5 rounded-lg border text-sm font-semibold">View public profile</a>
+              )}
+            </div>
+            {author && (
+              <div className="border-t pt-3 text-xs text-[#5f6368] space-y-1">
+                <p><span className="font-semibold">Name:</span> {author.name} · <span className="font-semibold">Slug:</span> {author.slug}</p>
+                {author.expertise && <p><span className="font-semibold">Expertise:</span> {author.expertise}</p>}
+                {author.location && <p><span className="font-semibold">Location:</span> {author.location}</p>}
+                {author.socialLinks && Object.keys(author.socialLinks).length > 0 && (
+                  <p><span className="font-semibold">Social:</span> {Object.entries(author.socialLinks).map(([k, v]) => `${k}: ${v}`).join(" · ")}</p>
+                )}
+              </div>
+            )}
           </div>
           <div className="border rounded p-4 space-y-3 mt-6">
             <h2 className="text-lg font-bold">Change Password</h2>

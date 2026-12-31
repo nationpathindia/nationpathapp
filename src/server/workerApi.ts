@@ -35,6 +35,7 @@ import {
   syncRssSources,
 } from "./rssAndElectionSync";
 import { store } from "./store";
+import { evaluatePasswordResetPolicy, normalizePasswordResetSupport, passwordResetAuditMetadata } from "./passwordPolicy";
 import { parseMultipartMediaUpload } from "./multipartMedia";
 import {
   fetchRelationalUserByEmail,
@@ -2968,15 +2969,18 @@ async function dispatchStoreApi(ctx: Ctx): Promise<Response | null> {
     if (!parsed.success) return jsonResponse({ error: "New password is required." }, 400);
     const target = store.users.find((u) => u.id === decodeURIComponent(mm![1]));
     if (!target) return jsonResponse({ error: "User not found." }, 404);
-    if (target.role === "superadmin" && g.user.role !== "superadmin")
-      return jsonResponse({ error: "Only a superadmin can reset a superadmin password." }, 403);
+    const support = normalizePasswordResetSupport((body as any)?.supportRequest);
+    const decision = evaluatePasswordResetPolicy(g.user.role, target.role, support);
+    if (!decision.ok) return jsonResponse({ error: decision.error }, decision.status);
     const previousPasswordHash = (target as { passwordHash?: string }).passwordHash;
     const result = store.resetPasswordByAdmin(decodeURIComponent(mm![1]), parsed.data.newPassword);
     if (!result.ok) return jsonResponse({ error: result.error }, 400);
     store.addAuditLog({
       actorId: g.user.id, actorName: g.user.name, actorRole: g.user.role,
-      action: "user.password_reset_by_admin", resourceType: "user", resourceId: decodeURIComponent(mm![1]),
-      summary: `Admin reset password for user ${decodeURIComponent(mm![1])}`,
+      action: "user.password_reset_by_admin",
+      resourceType: "user", resourceId: decodeURIComponent(mm![1]),
+      summary: `${g.user.role === "superadmin" ? "Superadmin" : "Admin"} reset password for ${target.email ?? decodeURIComponent(mm![1])} (${target.role}) via ${decision.resetType}${support ? ` [support ${support.reference}]` : ""}`,
+      metadata: passwordResetAuditMetadata(target.role, decision.resetType, support),
     });
     try {
       await persist(ctx);
