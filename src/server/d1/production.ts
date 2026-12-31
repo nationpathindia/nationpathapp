@@ -11,6 +11,7 @@ import { handleEditorialApi } from "./editorial";
 import { handleContributorsApi } from "./contributors";
 import { handleTeamApi } from "./team";
 import { handleAuthApi } from "./auth";
+import { verifyToken } from "./auth";
 import { handleScheduledTick } from "./app";
 
 export interface D1ProductionEnv {
@@ -94,6 +95,33 @@ export async function handleD1EdgeRequest(
   // Editorial Team API
   if (path.startsWith("/api/admin/team")) {
     return await handleTeamApi(db, request, url, path, sessionSecret);
+  }
+
+  // D1 Usage metrics (Cloudflare provider API not available in Worker)
+  if (path === "/api/admin/d1-usage") {
+    const token = (request.headers.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
+    if (!token) return new Response(JSON.stringify({ error: "Unauthorized" }), { status: 401, headers: { "content-type": "application/json" } });
+    let authorized = false;
+    if (adminExpected && token === adminExpected) authorized = true;
+    else if (sessionSecret) {
+      const decoded = verifyToken(token, sessionSecret);
+      if (decoded) {
+        const row = await db.prepare("SELECT role FROM users WHERE id=? OR legacy_mongo_id=? LIMIT 1").bind(decoded.sub, decoded.sub).first<any>();
+        if (row && (row.role === "superadmin" || row.role === "admin")) authorized = true;
+      }
+    }
+    if (!authorized) return new Response(JSON.stringify({ error: "forbidden" }), { status: 403, headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify({
+      dailyRowsRead: "Not available from provider API",
+      dailyRowsWritten: "Not available from provider API",
+      monthlyRowsRead: "Not available from provider API",
+      monthlyRowsWritten: "Not available from provider API",
+      storageConsumed: "Not available from provider API",
+      monthlyAllowance: undefined,
+      utilizationPct: undefined,
+      updatedAt: new Date().toISOString(),
+      note: "CLOUDFLARE_API_TOKEN / CLOUDFLARE_ACCOUNT_ID / D1_DATABASE_ID not configured.",
+    }), { status: 200, headers: { "content-type": "application/json" } });
   }
 
   // Read API (all remaining domains)
