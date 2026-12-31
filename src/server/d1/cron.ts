@@ -457,12 +457,31 @@ export async function runEdgeCronTasksD1(db: D1Database, env: { GEMINI_API_KEY?:
   // ------------------------------------------------------------------
   // Rollup generation — aggregate analytics_events into analytics_daily_rollups
   // (idempotent: deterministic stat_key, ON CONFLICT DO UPDATE)
+  // Incremental: reprocess the last 7 days (late-event safety) plus every date
+  // after the last rollup date (catch-up). Bounded: never rescans all history
+  // when the cron is healthy.
   // ------------------------------------------------------------------
   try {
+    const todayIst = getIstDateKey();
+    const lastRollupRow = await db.prepare(
+      "SELECT stat_date FROM analytics_daily_rollups WHERE scope='daily_total' ORDER BY stat_date DESC LIMIT 1"
+    ).first<{ stat_date: string }>();
+    const lastRollupDate = lastRollupRow?.stat_date ? String(lastRollupRow.stat_date).replace(/^"|T.*$/g, "") : null;
+    // Date helpers on YYYY-MM-DD strings (lexicographic compare = chronological).
+    const shiftDays = (iso: string, days: number): string => {
+      const t = Date.parse(`${iso}T00:00:00.000Z`);
+      return new Date(t + days * 86400000).toISOString().slice(0, 10);
+    };
+    const lastRollupPlus1 = lastRollupDate ? shiftDays(lastRollupDate, 1) : "0000-00-00";
+    const sixDaysAgo = shiftDays(todayIst, -6);
+    // minDate = the earlier of "day after last rollup" and "6 days ago" so we
+    // always reprocess the last 7 days (late-event safety) plus any catch-up gap.
+    const minDate = lastRollupPlus1 < sixDaysAgo ? lastRollupPlus1 : sixDaysAgo;
+
     const eventRows = await db.prepare(
       "SELECT stat_date_ist, COUNT(*) AS views, COUNT(DISTINCT visitor_hash) AS sessions " +
-      "FROM analytics_events GROUP BY stat_date_ist"
-    ).all<{ stat_date_ist: string; views: number; sessions: number }>();
+      "FROM analytics_events WHERE stat_date_ist >= ? GROUP BY stat_date_ist"
+    ).bind(minDate).all<{ stat_date_ist: string; views: number; sessions: number }>();
     const nowIso = new Date().toISOString();
     for (const r of (eventRows.results ?? [])) {
       const dateKey = String(r.stat_date_ist ?? "").trim();
