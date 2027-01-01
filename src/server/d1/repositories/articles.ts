@@ -104,7 +104,9 @@ export class ArticlesRepository extends D1Repository {
       "a.status IN ('approved','published')",
       "COALESCE(a.is_deleted, 0) != 1",
     ];
-    if (_cols.size === 0 || _cols.has("no_index")) where.push("COALESCE(a.no_index, 0) = 0");
+    // Only reference no_index when we know the column exists; otherwise skip the
+    // filter rather than risking a SQL error (and a 503 from the prerender handler).
+    if (_cols.has("no_index")) where.push("COALESCE(a.no_index, 0) = 0");
     where.push("(a.scheduled_at IS NULL OR REPLACE(a.scheduled_at, '\"', '') = '' OR REPLACE(a.scheduled_at, '\"', '') <= ?)");
     where.push("(a.published_at IS NULL OR REPLACE(a.published_at, '\"', '') = '' OR REPLACE(a.published_at, '\"', '') <= ?)");
     const params: string[] = [now, now];
@@ -116,7 +118,15 @@ export class ArticlesRepository extends D1Repository {
       where.push("a.subcategory_id = ?");
       params.push(subcategoryId);
     }
-    const _selectCols = PRENDER_LIST_COLS.split(",").map((c: string) => c.trim()).filter((c: string) => _cols.size === 0 || _cols.has(c)).map((c: string) => (c === "id" ? "a.id" : `a.${c}`)).join(",");
+    // Only select columns verified to exist in the table. When PRAGMA failed
+    // (_cols.size === 0), fall back to core columns that any articles table must
+    // have, instead of blindly selecting all PRENDER_LIST_COLS (which may include
+    // columns absent from the schema and cause a SQL error / 503).
+    const CORE_PRERENDER_COLS = ["id", "slug", "title", "status", "published_at", "created_at", "is_deleted"];
+    const _selectCols = (_cols.size > 0
+      ? PRENDER_LIST_COLS.split(",").map((c: string) => c.trim()).filter((c: string) => _cols.has(c))
+      : CORE_PRERENDER_COLS
+    ).map((c: string) => (c === "id" ? "a.id" : `a.${c}`)).join(",") || "a.id, a.slug, a.title, a.status, a.published_at, a.created_at";
     const sql = `SELECT ${_selectCols},
         c.slug AS category_slug,
         c.name AS category_name,
