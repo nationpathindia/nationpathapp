@@ -3,7 +3,104 @@
 // SQL against a real SQLite DB built from schema-full.sql. No mocks.
 process.env.SESSION_SECRET = "queue-real-secret-123456";
 
-import { openSchemaDb, sqliteToD1 } from "./validation-harness";
+import { DatabaseSync } from "node:sqlite";
+
+// Self-contained: schema + D1 adapter previously in validation-harness.ts (only the
+// helpers this test needs). No dependency on untracked files.
+const FOCUSED_SCHEMA = `
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT NOT NULL PRIMARY KEY, legacy_mongo_id TEXT, name TEXT, email TEXT, mobile TEXT,
+  avatar TEXT, password_hash TEXT, provider TEXT NOT NULL, provider_id TEXT, role TEXT NOT NULL,
+  status TEXT NOT NULL, is_active INTEGER NOT NULL, free_charts_used INTEGER NOT NULL,
+  free_chart_limit INTEGER NOT NULL, subscription_tier TEXT NOT NULL, subscription_expires_at TEXT,
+  profile TEXT, permissions TEXT, birth_profile TEXT, last_login_at TEXT, created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL, source_payload TEXT
+);
+CREATE TABLE IF NOT EXISTS articles (
+  id TEXT NOT NULL PRIMARY KEY, legacy_mongo_id TEXT, title TEXT NOT NULL, slug TEXT NOT NULL,
+  content TEXT NOT NULL, excerpt TEXT, category_id TEXT, subcategory_id TEXT, author_id TEXT,
+  primary_image TEXT, primary_image_alt TEXT, images TEXT, video_url TEXT, image_source TEXT,
+  image_credit TEXT, breaking INTEGER NOT NULL DEFAULT 0, flash INTEGER NOT NULL DEFAULT 0, featured INTEGER NOT NULL DEFAULT 0,
+  is_editorial INTEGER NOT NULL DEFAULT 0, is_astrology INTEGER NOT NULL DEFAULT 0, is_deleted INTEGER NOT NULL DEFAULT 0,
+  version INTEGER NOT NULL DEFAULT 0, is_editors_pick INTEGER NOT NULL DEFAULT 0, is_live INTEGER NOT NULL DEFAULT 0,
+  breaking_start TEXT, breaking_end TEXT, homepage_priority INTEGER NOT NULL DEFAULT 0,
+  breaking_priority INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, published_at TEXT, scheduled_at TEXT,
+  views INTEGER NOT NULL DEFAULT 0, likes INTEGER NOT NULL DEFAULT 0, shares INTEGER NOT NULL DEFAULT 0, insightful INTEGER NOT NULL DEFAULT 0,
+  important INTEGER NOT NULL DEFAULT 0, surprising INTEGER NOT NULL DEFAULT 0, concerning INTEGER NOT NULL DEFAULT 0, short_brief TEXT,
+  background TEXT, why_it_matters TEXT, whats_next TEXT, key_highlights TEXT, key_takeaways TEXT,
+  timeline TEXT, expert_opinion TEXT, fact_check TEXT, faq_items TEXT, source_desk TEXT,
+  translations TEXT, available_languages TEXT, ai_generated INTEGER NOT NULL DEFAULT 0, ai_quality_score INTEGER,
+  ai_summary TEXT, astrology_payload TEXT, source_payload TEXT, tags TEXT, reading_time INTEGER,
+  meta_title TEXT, meta_description TEXT, canonical_url TEXT, created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL, language TEXT NOT NULL, author_name TEXT, no_index INTEGER NOT NULL DEFAULT 0,
+  seo_keywords TEXT, is_premium INTEGER NOT NULL DEFAULT 0, submitted_at TEXT, rejected_at TEXT, date_modified TEXT
+);
+CREATE TABLE IF NOT EXISTS categories (
+  id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS authors (
+  id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS editorial_assignments (
+  id TEXT NOT NULL PRIMARY KEY, article_id TEXT NOT NULL, title TEXT NOT NULL, reporter_id TEXT NOT NULL,
+  reporter_name TEXT, editor_id TEXT NOT NULL, editor_name TEXT, priority TEXT NOT NULL DEFAULT 'normal',
+  deadline TEXT, status TEXT NOT NULL DEFAULT 'open', notes TEXT, created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL, completed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS editorial_feedback (
+  id TEXT NOT NULL PRIMARY KEY, assignment_id TEXT NOT NULL, article_id TEXT NOT NULL,
+  reporter_id TEXT NOT NULL, editor_id TEXT NOT NULL, editor_name TEXT, kind TEXT NOT NULL DEFAULT 'correction',
+  body TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS analytics_daily_rollups (
+  stat_key TEXT NOT NULL PRIMARY KEY, stat_date TEXT NOT NULL, scope TEXT NOT NULL, entity_id TEXT,
+  entity_label TEXT, views INTEGER NOT NULL, unique_sessions INTEGER NOT NULL, clicks INTEGER NOT NULL,
+  shares INTEGER NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS analytics_events (
+  id INTEGER NOT NULL PRIMARY KEY, event_id TEXT NOT NULL, event_name TEXT NOT NULL, module TEXT NOT NULL,
+  entity_type TEXT, entity_id TEXT, visitor_hash TEXT, visitor_hash_day TEXT, referrer_host TEXT,
+  device_class TEXT NOT NULL, path TEXT, properties TEXT NOT NULL, stat_date_ist TEXT NOT NULL,
+  occurred_at TEXT NOT NULL, ingested_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS analytics_events_event_id_key ON analytics_events(event_id);
+CREATE UNIQUE INDEX IF NOT EXISTS analytics_events_pkey ON analytics_events(id);
+`;
+
+function makeStmt(db: DatabaseSync, sql: string, params: unknown[] = []): any {
+  const stmt = db.prepare(sql);
+  const run = async () => {
+    const r = stmt.run(...(params as []));
+    return { results: [], success: true, meta: { changes: r.changes, last_row_id: r.lastInsertRowid } };
+  };
+  const all = async () => ({ results: stmt.all(...(params as [])), success: true, meta: {} });
+  const first = async () => { const r = stmt.get(...(params as [])); return (r ?? null) as any; };
+  const raw = async () => stmt.all(...(params as []));
+  return { __sql: sql, __params: params, bind: (...p: unknown[]) => makeStmt(db, sql, p), all, first, run, raw };
+}
+
+function openSchemaDb(): DatabaseSync {
+  const db = new DatabaseSync(":memory:");
+  db.exec(FOCUSED_SCHEMA);
+  return db;
+}
+
+function sqliteToD1(db: DatabaseSync): any {
+  return {
+    prepare: (sql: string) => makeStmt(db, sql, []),
+    exec: async (sql: string) => { db.exec(sql); return { results: [], success: true, meta: {} }; },
+    batch: async (stmts: any[]) => {
+      const out: any[] = [];
+      for (const s of stmts ?? []) {
+        const stmt = db.prepare(s.__sql);
+        const r = stmt.run(...(s.__params ?? []));
+        out.push({ results: [], success: true, meta: { changes: r.changes, last_row_id: r.lastInsertRowid } });
+      }
+      return out;
+    },
+    dump: async () => new ArrayBuffer(0),
+  };
+}
 
 const { handleEditorialApi } = await import("./src/server/d1/editorial.ts");
 const { store } = await import("./src/server/store.ts");
