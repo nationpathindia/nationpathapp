@@ -54,6 +54,28 @@ export interface DashboardPayload {
     publishedToday?: number;
     /** Approved articles scheduled for a future publish time (overlay, not counted as published). */
     scheduledArticles?: number;
+    /** Articles with status = 'draft' (trashed excluded). */
+    draftArticles?: number;
+    /** Approved/published articles with an IST publish timestamp in the last 7 days (not future-scheduled). */
+    publishedThisWeek?: number;
+    /** Approved/published articles with an IST publish timestamp in the last 30 days (not future-scheduled). */
+    publishedThisMonth?: number;
+    /** Distinct authors with approved/published non-trashed articles. */
+    activeContributors?: number;
+    /** Tracked daily_total rollup views for today; null when no rollup exists (unknown, not zero). */
+    viewsToday?: number | null;
+    /** Tracked daily_total rollup views for the last 30 IST days; null when no rollups exist in the window. */
+    views30d?: number | null;
+    /** Number of IST days in the current 30-day window that have a daily_total rollup. */
+    views30dRecordedDays?: number;
+    /** Rollup coverage metadata; missing dates are UNKNOWN, not zero. */
+    coverage?: {
+      rollupMinDate?: string | null;
+      rollupMaxDate?: string | null;
+      dailyTotalRows?: number;
+      capturedThroughToday?: boolean;
+      note?: string | null;
+    } | null;
     /** Last-updated timestamp for the KPI snapshot (UTC ISO string). */
     generatedAt: string | null;
   };
@@ -63,9 +85,9 @@ export interface DashboardPayload {
   viral: Article[];
   activity: ActivityItem[];
   charts: {
-    dailyViews: Array<{ label: string; views: number }>;
-    dailyViews90: Array<{ label: string; views: number }>;
-    lifetimeViews: Array<{ label: string; views: number }>;
+    dailyViews: Array<{ label: string; views: number; recorded?: boolean }>;
+    dailyViews90: Array<{ label: string; views: number; recorded?: boolean }>;
+    lifetimeViews: Array<{ label: string; views: number; recorded?: boolean }>;
     publishingTrend: Array<{ label: string; count: number }>;
     publishingTrend7: Array<{ label: string; count: number }>;
     publishingDaily: Array<{ label: string; count: number }>;
@@ -197,7 +219,7 @@ export function StatsGrid({ stats }: { stats: DashboardPayload["stats"] }) {
       </div>
       {stats.generatedAt && (
         <p className="text-[10px] text-[var(--admin-text-muted)] mt-2">
-          KPI snapshot last updated: <span className="font-mono text-[var(--admin-text)]">{new Date(stats.generatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST</span> (values computed live from the store; not cached).
+          KPI snapshot last updated: <span className="font-mono text-[var(--admin-text)]">{new Date(stats.generatedAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST</span> (snapshot cached up to 30s).
         </p>
       )}
     </>
@@ -255,9 +277,19 @@ function fmtDateLabel(label: string): string {
 function fmtShortDate(label: string, range: string): string {
   const d = new Date(String(label) + "T00:00:00Z");
   if (Number.isNaN(d.getTime())) return String(label);
-  if (range === "lifetime") return d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", year: "numeric", month: "short" });
-  if (range === "90d" || range === "30d") return d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short" });
+  if (range === "lifetime") return d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", month: "short", year: "2-digit" });
+  if (range === "90d" || range === "30d" || range === "7d") {
+    return d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short" });
+  }
   return d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "2-digit", month: "short" });
+}
+
+function fmtPublishingAxisLabel(label: string, range: string): string {
+  if (range === "weekly") return String(label);
+  const d = new Date(String(label) + "T00:00:00Z");
+  if (Number.isNaN(d.getTime())) return String(label);
+  if (range === "lifetime") return d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", month: "short", year: "2-digit" });
+  return d.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short" });
 }
 
 /* ------------------------------------------------------------------ */
@@ -267,27 +299,56 @@ export function TrafficChart({
   data,
   data90,
   lifetimeData,
+  coverage,
 }: {
-  data: Array<{ label: string; views: number }>;
-  data90: Array<{ label: string; views: number }>;
-  lifetimeData: Array<{ label: string; views: number }>;
+  data: Array<{ label: string; views: number; recorded?: boolean }>;
+  data90: Array<{ label: string; views: number; recorded?: boolean }>;
+  lifetimeData: Array<{ label: string; views: number; recorded?: boolean }>;
+  coverage?: { rollupMaxDate?: string | null; capturedThroughToday?: boolean; note?: string | null } | null;
 }) {
   const [range, setRange] = useState<"7d" | "30d" | "90d" | "lifetime">("30d");
   const [tooltip, setTooltip] = useState<{ index: number; x: number; y: number } | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const rawSeries = range === "30d" ? data.slice(-30) : range === "7d" ? data.slice(-7) : range === "90d" ? data90 : lifetimeData;
-  const series = normalizeChartPoints<{ label: string; views: number }>(rawSeries, "views");
-  const maxViews = series.length > 0 ? Math.max(...series.map((d) => d.views)) : 0;
-  const totalViews = series.reduce((s, d) => s + d.views, 0);
-  const avgViews = series.length > 0 ? Math.round(totalViews / series.length) : 0;
-  const peak = series.length > 0 ? series.reduce((a, b) => (b.views > a.views ? b : a)) : null;
+  const series = normalizeChartPoints<{ label: string; views: number; recorded?: boolean }>(rawSeries, "views");
+  const recordedSeries = series.filter((d) => d.recorded !== false);
+  const recordedCount = recordedSeries.length;
+  const missingCount = series.length - recordedCount;
+  const hasRecorded = recordedCount > 0;
+  const maxViews = hasRecorded ? Math.max(1, ...recordedSeries.map((d) => d.views)) : 1;
+  const totalViews = recordedSeries.reduce((s, d) => s + d.views, 0);
+  const avgViews = recordedCount > 0 ? Math.round(totalViews / recordedCount) : 0;
+  const peak = recordedCount > 0 ? recordedSeries.reduce((a, b) => (b.views > a.views ? b : a)) : null;
   const peakIdx = peak ? series.indexOf(peak) : -1;
+  const runs: number[][] = [];
+  let currentRun: number[] = [];
+  series.forEach((d, i) => {
+    if (d.recorded === false) {
+      if (currentRun.length > 0) {
+        runs.push(currentRun);
+        currentRun = [];
+      }
+      return;
+    }
+    currentRun.push(i);
+  });
+  if (currentRun.length > 0) runs.push(currentRun);
 
   const vbW = 520; const vbH = 300; const plotL = 56; const plotR = 496; const plotT = 40; const plotB = 252;
   const plotW = plotR - plotL; const plotH = plotB - plotT;
   const xAt = (i: number) => plotL + (i / Math.max(1, series.length - 1)) * plotW;
-  const yAt = (v: number) => plotB - (v / Math.max(1, maxViews)) * plotH;
+  const yAt = (v: number) => plotB - (v / maxViews) * plotH;
+  const tickStep = series.length > 14 ? Math.ceil(series.length / 10) : 1;
+  const showTick = (i: number) => i % tickStep === 0 || i === series.length - 1;
+
+  const runPath = (run: number[], area: boolean) => {
+    if (run.length === 0) return "";
+    const pts = run.map((i) => [xAt(i), yAt(series[i].views)] as const);
+    const line = pts.map(([x, y], idx) => `${idx === 0 ? "M" : "L"} ${x},${y}`).join(" ");
+    if (!area) return line;
+    return `${line} L ${pts[pts.length - 1][0]},${plotB} L ${pts[0][0]},${plotB} Z`;
+  };
 
   const hoverPoint = (i: number) => {
     const svg = svgRef.current; const wrap = wrapRef.current;
@@ -323,10 +384,26 @@ export function TrafficChart({
         </div>
       </div>
       <div className="cms2-widget-body">
-        {series.length === 0 ? (
-          emptyWidget("No traffic data", "No audience traffic recorded for this range yet.", <BarChart3 size={30} />)
+        {!hasRecorded ? (
+          emptyWidget(
+            "No rollups recorded",
+            coverage?.note ?? "No audience traffic rollups recorded for this range. Missing data is shown as unknown, not zero.",
+            <BarChart3 size={30} />
+          )
         ) : (
           <>
+            {coverage?.note && (
+              <div className="mb-3 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+                <Clock size={14} className="mt-0.5 shrink-0" />
+                <span>{coverage.note}</span>
+              </div>
+            )}
+            {missingCount > 0 && (
+              <div className="mb-3 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-600">
+                {missingCount} of {series.length} periods have no rollup and are UNKNOWN, not zero. Totals cover the{" "}
+                {recordedCount} recorded period(s).
+              </div>
+            )}
             <div className="cms2-chart-wrap relative" ref={wrapRef} role="img" aria-label={`Traffic chart for ${range}`}>
               <svg ref={svgRef} width="100%" height="100%" viewBox={`0 0 ${vbW} ${vbH}`} preserveAspectRatio="xMidYMid meet">
                 <defs>
@@ -351,8 +428,7 @@ export function TrafficChart({
                 })}
                 {/* X-axis labels */}
                 {series.map((d, i) => {
-                  const step = series.length > 14 ? Math.ceil(series.length / 10) : 1;
-                  if (i % step !== 0 && i !== series.length - 1) return null;
+                  if (!showTick(i)) return null;
                   const x = xAt(i);
                   return (
                     <g key={`x-${i}`}>
@@ -363,17 +439,10 @@ export function TrafficChart({
                     </g>
                   );
                 })}
-                {/* Area fill */}
-                <path
-                  fill="url(#traffic-gradient)"
-                  stroke="none"
-                  d={[
-                    `M ${plotL},${plotB}`,
-                    ...series.map((d, i) => `L ${xAt(i)},${yAt(d.views)}`),
-                    `L ${plotR},${plotB}`,
-                    "Z",
-                  ].join(" ")}
-                />
+                {/* Area fill per contiguous recorded run — gaps are never bridged as zero */}
+                {runs.map((run, ri) => (
+                  <path key={`area-${ri}`} fill="url(#traffic-gradient)" stroke="none" d={runPath(run, true)} />
+                ))}
                 {/* Gridlines — horizontal aligned to Y values, vertical aligned to X dates */}
                 {[0, 1, 2, 3, 4].map((i) => {
                   const y = plotB - (i / 4) * plotH;
@@ -387,8 +456,7 @@ export function TrafficChart({
                   );
                 })}
                 {series.map((d, i) => {
-                  const step = series.length > 14 ? Math.ceil(series.length / 10) : 1;
-                  if (i % step !== 0 && i !== series.length - 1) return null;
+                  if (!showTick(i)) return null;
                   const x = xAt(i);
                   return (
                     <line
@@ -399,10 +467,11 @@ export function TrafficChart({
                     />
                   );
                 })}
-                {/* Segmented line — color per point band */}
+                {/* Segmented line — only between recorded points */}
                 {series.map((d, i) => {
                   if (i === 0) return null;
                   const prev = series[i - 1];
+                  if (prev.recorded === false || d.recorded === false) return null;
                   const color = viewBand(d.views).color;
                   return (
                     <line
@@ -413,8 +482,21 @@ export function TrafficChart({
                     />
                   );
                 })}
-                {/* Points */}
+                {/* Points and explicit missing-data markers */}
                 {series.map((d, i) => {
+                  if (d.recorded === false) {
+                    return (
+                      <g key={i}>
+                        <circle
+                          cx={xAt(i)} cy={plotB} r={3}
+                          fill="none" stroke="#94a3b8" strokeWidth={1.5} strokeDasharray="2 2"
+                          style={{ cursor: "pointer" }}
+                          onMouseEnter={() => hoverPoint(i)}
+                          onMouseLeave={() => setTooltip(null)}
+                        />
+                      </g>
+                    );
+                  }
                   const band = viewBand(d.views);
                   const isActive = tooltip?.index === i;
                   const isPeak = i === peakIdx;
@@ -441,6 +523,25 @@ export function TrafficChart({
               </svg>
               {tooltip !== null && series[tooltip.index] && (() => {
                 const d = series[tooltip.index];
+                if (d.recorded === false) {
+                  return (
+                    <div
+                      style={{
+                        position: "absolute",
+                        left: tooltip.x,
+                        top: tooltip.y - 10,
+                        transform: "translate(-50%, -100%)",
+                        pointerEvents: "none",
+                        zIndex: 30,
+                      }}
+                      className="rounded-lg border border-[var(--cms2-border)] bg-[var(--cms2-surface)] shadow-lg px-3 py-2 text-xs min-w-[180px]"
+                    >
+                      <p className="font-semibold text-[var(--cms2-heading)] m-0">{fmtDateLabel(d.label)}</p>
+                      <p className="font-mono tabular-nums text-[var(--cms2-text)] m-0 mt-1 text-sm">No rollup recorded</p>
+                      <p className="text-[11px] cms2-text-muted m-0 mt-1">UNKNOWN, not zero</p>
+                    </div>
+                  );
+                }
                 const band = viewBand(d.views);
                 return (
                   <div
@@ -474,9 +575,10 @@ export function TrafficChart({
               ))}
             </div>
             <div className="flex flex-wrap items-center justify-between gap-3 mt-2 text-xs cms2-text-muted">
-              <span>Total: <strong className="cms2-font-mono tabular-nums">{totalViews.toLocaleString("en-IN")}</strong></span>
-              <span>Avg / interval: <strong className="cms2-font-mono tabular-nums">{avgViews.toLocaleString("en-IN")}</strong></span>
+              <span>Total (recorded): <strong className="cms2-font-mono tabular-nums">{totalViews.toLocaleString("en-IN")}</strong></span>
+              <span>Avg / recorded period: <strong className="cms2-font-mono tabular-nums">{avgViews.toLocaleString("en-IN")}</strong></span>
               <span>Peak: <strong className="cms2-font-mono tabular-nums text-[var(--cms2-primary)]">{peak?.views?.toLocaleString("en-IN") ?? 0}</strong> at {peak ? fmtShortDate(peak.label, range) : "—"}</span>
+              {missingCount > 0 && <span>{missingCount} missing period(s) excluded</span>}
             </div>
           </>
         )}
@@ -511,10 +613,14 @@ export function PublishingTrend({
 
   const vbW = 520; const vbH = 300; const plotL = 46; const plotR = 496; const plotB = 252; const plotT = 40;
   const slot = (plotR - plotL) / Math.max(1, series.length);
-  const barW = Math.max(6, Math.min(34, slot - 4));
+  // Never let a bar overlap its slot; narrow bars on dense series.
+  const barW = Math.max(2, Math.min(34, slot - Math.max(3, Math.floor(slot * 0.22))));
   const xAt = (i: number) => plotL + i * slot + (slot - barW) / 2;
   const yAt = (v: number) => plotB - Math.max(2, (v / maxVal) * (plotB - plotT));
   const hAt = (v: number) => Math.max(2, (v / maxVal) * (plotB - plotT));
+  const labelStep = series.length > 12 ? Math.ceil(series.length / 10) : 1;
+  const showTick = (i: number) => i % labelStep === 0 || i === series.length - 1;
+  const showValueLabels = series.length <= 14 || slot >= 26;
 
   const hoverBar = (i: number) => {
     const svg = svgRef.current; const wrap = wrapRef.current;
@@ -567,15 +673,15 @@ export function PublishingTrend({
                     </g>
                   );
                 })}
-                {/* X-axis labels */}
+                {/* X-axis labels — density-controlled to prevent overlap */}
                 {series.map((d, i) => {
+                  if (!showTick(i)) return null;
                   const x = xAt(i) + barW / 2;
-                  const short = fmtShortDate(d.label, range);
                   return (
                     <g key={`px-${i}`}>
                       <line x1={x} x2={x} y1={plotB} y2={plotB + 4} stroke="var(--cms2-border)" strokeWidth="1" />
                       <text x={x} y={plotB + 18} fill="var(--cms2-text-muted)" fontSize="9" textAnchor="middle" fontFamily="monospace">
-                        {short}
+                        {fmtPublishingAxisLabel(d.label, range)}
                       </text>
                     </g>
                   );
@@ -593,6 +699,7 @@ export function PublishingTrend({
                   );
                 })}
                 {series.map((d, i) => {
+                  if (!showTick(i)) return null;
                   const x = xAt(i) + barW / 2;
                   return (
                     <line
@@ -612,6 +719,7 @@ export function PublishingTrend({
                   const isActive = tooltip?.index === i;
                   return (
                     <g key={i} style={{ cursor: "pointer" }} onMouseEnter={() => hoverBar(i)} onMouseLeave={() => setTooltip(null)}>
+                      <title>{`${fmtPublishingAxisLabel(d.label, range)}: ${d.count} article${d.count === 1 ? "" : "s"} (${band.label})`}</title>
                       <rect x={x} y={plotT} width={barW} height={plotB - plotT} fill="transparent" />
                       <rect
                         x={x} y={y} width={barW} height={h}
@@ -620,9 +728,11 @@ export function PublishingTrend({
                         opacity={isActive ? 1 : 0.92}
                         style={{ transition: "opacity 0.15s ease" }}
                       />
-                      <text x={x + barW / 2} y={y - 6} fill="var(--cms2-heading)" fontSize="10" fontFamily="monospace" textAnchor="middle" fontWeight="700">
-                        {d.count}
-                      </text>
+                      {showValueLabels && d.count > 0 && (
+                        <text x={x + barW / 2} y={y - 6} fill="var(--cms2-heading)" fontSize="10" fontFamily="monospace" textAnchor="middle" fontWeight="700">
+                          {d.count}
+                        </text>
+                      )}
                       {isActive && (
                         <rect x={x - 1} y={plotT} width={barW + 2} height={plotB - plotT} fill={band.bg} rx={3} pointerEvents="none" />
                       )}
@@ -1178,9 +1288,9 @@ export function CommandOverview({
   const { stats, charts } = dashboard;
   const pending = stats.pendingArticles ?? 0;
   const scheduled = stats.scheduledArticles ?? 0;
-  const drafts = Math.max(0, stats.totalArticles - stats.approvedArticles - pending);
+  const drafts = stats.draftArticles ?? Math.max(0, stats.totalArticles - stats.approvedArticles - pending);
   const dailyViews = charts?.dailyViews ?? [];
-  const viewsToday = dailyViews.length > 0 ? dailyViews[dailyViews.length - 1]?.views ?? 0 : 0;
+  const viewsToday = stats.viewsToday ?? null;
   const generatedAt = stats.generatedAt ? new Date(stats.generatedAt) : null;
   const generatedAtIst = generatedAt
     ? generatedAt.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })
@@ -1196,19 +1306,19 @@ export function CommandOverview({
     {
       label: "Drafts",
       value: drafts.toLocaleString("en-IN"),
-      sub: "Total − approved − pending · unpublished work",
+      sub: "status='draft' (not derived by subtraction) · unpublished work",
       icon: <FileText size={16} />,
     },
     {
       label: "Total Views",
       value: stats.totalViews.toLocaleString("en-IN"),
-      sub: "Cumulative article views (all-time) · article.views source",
+      sub: "Cumulative article views (lifetime) · article.views source",
       icon: <Eye size={16} />,
     },
     {
       label: "Views Today",
-      value: viewsToday.toLocaleString("en-IN"),
-      sub: "Rollup views for today · Asia/Kolkata window",
+      value: viewsToday === null ? "—" : viewsToday.toLocaleString("en-IN"),
+      sub: viewsToday === null ? "No rollup recorded for today (unknown, not zero)" : "Rollup views for today · Asia/Kolkata window",
       icon: <TrendingUp size={16} />,
     },
     {
@@ -1275,6 +1385,14 @@ export function CommandOverview({
         </div>
       </div>
 
+      {/* Rollup coverage / missing data */}
+      {stats.coverage?.note && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900">
+          <p className="font-bold mb-1">Analytics rollup coverage</p>
+          <p>{stats.coverage.note}</p>
+        </div>
+      )}
+
       {/* Six KPI cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
         {cards.map((c) => (
@@ -1292,7 +1410,7 @@ export function CommandOverview({
       {/* Generated timestamp */}
       {stats.generatedAt && (
         <p className="text-[10px] text-[var(--admin-text-muted)]">
-          Snapshot generated: {generatedAtIst} IST · values computed live from D1; not cached.
+          Snapshot generated: {generatedAtIst} IST · snapshot cached up to 30s.
         </p>
       )}
     </div>
@@ -1318,7 +1436,7 @@ export function EditorialOperations({
   const { stats } = dashboard;
   const pending = stats.pendingArticles ?? 0;
   const scheduled = stats.scheduledArticles ?? 0;
-  const drafts = stats.totalArticles - stats.approvedArticles - pending;
+  const drafts = stats.draftArticles ?? Math.max(0, stats.totalArticles - stats.approvedArticles - pending);
   const latest = dashboard.latest ?? [];
   const recent = latest.slice(0, 8);
 
@@ -1494,7 +1612,7 @@ export function PublishingCommand({
   const { stats } = dashboard;
   const scheduled = stats.scheduledArticles ?? 0;
   const pending = stats.pendingArticles ?? 0;
-  const drafts = stats.totalArticles - stats.approvedArticles - pending;
+  const drafts = stats.draftArticles ?? Math.max(0, stats.totalArticles - stats.approvedArticles - pending);
   const publishing = dashboard.charts?.publishingTrend ?? [];
 
   return (

@@ -460,38 +460,103 @@ export async function runEdgeCronTasksD1(db: D1Database, env: { GEMINI_API_KEY?:
   // Incremental: reprocess the last 7 days (late-event safety) plus every date
   // after the last rollup date (catch-up). Bounded: never rescans all history
   // when the cron is healthy.
+  // Scope eligibility:
+  //   daily_total    -> page_view events only (operational events are excluded)
+  //   article_daily  -> article_view events with a valid, non-deleted article
+  //   category_daily -> article_view events joined to the article's category
   // ------------------------------------------------------------------
   try {
     const todayIst = getIstDateKey();
-    const lastRollupRow = await db.prepare(
-      "SELECT stat_date FROM analytics_daily_rollups WHERE scope='daily_total' ORDER BY stat_date DESC LIMIT 1"
-    ).first<{ stat_date: string }>();
-    const lastRollupDate = lastRollupRow?.stat_date ? String(lastRollupRow.stat_date).replace(/^"|T.*$/g, "") : null;
-    // Date helpers on YYYY-MM-DD strings (lexicographic compare = chronological).
     const shiftDays = (iso: string, days: number): string => {
       const t = Date.parse(`${iso}T00:00:00.000Z`);
       return new Date(t + days * 86400000).toISOString().slice(0, 10);
     };
-    const lastRollupPlus1 = lastRollupDate ? shiftDays(lastRollupDate, 1) : "0000-00-00";
     const sixDaysAgo = shiftDays(todayIst, -6);
-    // minDate = the earlier of "day after last rollup" and "6 days ago" so we
-    // always reprocess the last 7 days (late-event safety) plus any catch-up gap.
+
+    const scopeRows = await db.prepare(
+      "SELECT scope, MAX(date(replace(stat_date,char(34),''), '+5.5 hours')) AS max_d " +
+      "FROM analytics_daily_rollups WHERE scope IN ('daily_total','article_daily','category_daily') GROUP BY scope"
+    ).all<{ scope: string; max_d: string | null }>();
+    const lastByScope = new Map((scopeRows.results ?? []).map((r) => [r.scope, r.max_d]));
+    const lastRollupDate = ["daily_total", "article_daily", "category_daily"]
+      .map((s) => lastByScope.get(s) ?? null)
+      .filter((v): v is string => Boolean(v))
+      .sort()[0] ?? null;
+    const lastRollupPlus1 = lastRollupDate ? shiftDays(lastRollupDate, 1) : "0000-00-00";
     const minDate = lastRollupPlus1 < sixDaysAgo ? lastRollupPlus1 : sixDaysAgo;
 
-    const eventRows = await db.prepare(
-      "SELECT stat_date_ist, COUNT(*) AS views, COUNT(DISTINCT visitor_hash) AS sessions " +
-      "FROM analytics_events WHERE stat_date_ist >= ? GROUP BY stat_date_ist"
-    ).bind(minDate).all<{ stat_date_ist: string; views: number; sessions: number }>();
     const nowIso = new Date().toISOString();
-    for (const r of (eventRows.results ?? [])) {
-      const dateKey = String(r.stat_date_ist ?? "").trim();
-      if (!dateKey || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) continue;
-      const statKey = `daily_total:${dateKey}`;
-      const statDate = `"${dateKey}T00:00:00.000Z"`;
+    const dailyRows = await db.prepare(
+      "SELECT date(replace(stat_date_ist,char(34),''), '+5.5 hours') AS d, " +
+      "COUNT(*) AS views, COUNT(DISTINCT visitor_hash) AS sessions " +
+      "FROM analytics_events " +
+      "WHERE event_name='page_view' " +
+      "AND date(replace(stat_date_ist,char(34),''), '+5.5 hours') >= ? " +
+      "GROUP BY d"
+    ).bind(minDate).all<{ d: string; views: number; sessions: number }>();
+
+    const articleRows = await db.prepare(
+      "SELECT date(replace(e.stat_date_ist,char(34),''), '+5.5 hours') AS d, " +
+      "a.id AS article_id, COUNT(*) AS views, COUNT(DISTINCT e.visitor_hash) AS sessions " +
+      "FROM analytics_events e " +
+      "JOIN articles a ON a.slug = e.entity_id AND COALESCE(a.is_deleted,0) != 1 " +
+      "WHERE e.event_name='article_view' AND e.entity_type='article' AND e.entity_id IS NOT NULL " +
+      "AND date(replace(e.stat_date_ist,char(34),''), '+5.5 hours') >= ? " +
+      "GROUP BY d, a.id"
+    ).bind(minDate).all<{ d: string; article_id: string; views: number; sessions: number }>();
+
+    const categoryRows = await db.prepare(
+      "SELECT date(replace(e.stat_date_ist,char(34),''), '+5.5 hours') AS d, " +
+      "COALESCE(c.slug,'national') AS category_slug, " +
+      "COALESCE(c.name, COALESCE(c.slug,'national')) AS category_name, " +
+      "COUNT(*) AS views, COUNT(DISTINCT e.visitor_hash) AS sessions " +
+      "FROM analytics_events e " +
+      "JOIN articles a ON a.slug = e.entity_id AND COALESCE(a.is_deleted,0) != 1 " +
+      "LEFT JOIN categories c ON c.id = a.category_id " +
+      "WHERE e.event_name='article_view' AND e.entity_type='article' AND e.entity_id IS NOT NULL " +
+      "AND date(replace(e.stat_date_ist,char(34),''), '+5.5 hours') >= ? " +
+      "GROUP BY d, COALESCE(c.slug,'national')"
+    ).bind(minDate).all<{ d: string; category_slug: string; category_name: string; views: number; sessions: number }>();
+
+    for (const r of (dailyRows.results ?? [])) {
+      const dateKey = String(r.d ?? "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) continue;
       await analytics.upsertRollup({
-        stat_key: statKey,
-        stat_date: statDate,
+        stat_key: `daily_total:${dateKey}`,
+        stat_date: `"${dateKey}T00:00:00.000Z"`,
         scope: "daily_total",
+        entity_id: null,
+        entity_label: null,
+        views: Number(r.views ?? 0),
+        unique_sessions: Number(r.sessions ?? 0),
+        clicks: 0,
+        shares: 0,
+      });
+    }
+    for (const r of (articleRows.results ?? [])) {
+      const dateKey = String(r.d ?? "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) continue;
+      await analytics.upsertRollup({
+        stat_key: `${dateKey}:art:${r.article_id}`,
+        stat_date: `"${dateKey}T00:00:00.000Z"`,
+        scope: "article_daily",
+        entity_id: r.article_id,
+        entity_label: r.article_id,
+        views: Number(r.views ?? 0),
+        unique_sessions: Number(r.sessions ?? 0),
+        clicks: 0,
+        shares: 0,
+      });
+    }
+    for (const r of (categoryRows.results ?? [])) {
+      const dateKey = String(r.d ?? "").trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) continue;
+      await analytics.upsertRollup({
+        stat_key: `${dateKey}:cat:${r.category_slug}`,
+        stat_date: `"${dateKey}T00:00:00.000Z"`,
+        scope: "category_daily",
+        entity_id: r.category_slug,
+        entity_label: r.category_name,
         views: Number(r.views ?? 0),
         unique_sessions: Number(r.sessions ?? 0),
         clicks: 0,
@@ -499,4 +564,4 @@ export async function runEdgeCronTasksD1(db: D1Database, env: { GEMINI_API_KEY?:
       });
     }
   } catch { /* non-fatal: rollup aggregation cron tick */ }
-}
+  }

@@ -4211,11 +4211,11 @@ export function NewsroomWorkspace({ dashboard, overview, token, onOpenSection, o
   const istKey = (d: Date) => istKeyFmt.format(d);
   const todayKey = istKey(now);
 
-  const drafts = articles.filter((a) => a.status === "draft").length;
-  const pending = articles.filter((a) => a.status === "pending").length;
+  const drafts = dashboard?.stats?.draftArticles ?? articles.filter((a) => a.status === "draft").length;
+  const pending = dashboard?.stats?.pendingArticles ?? articles.filter((a) => a.status === "pending").length;
   const approved = articles.filter((a) => a.status === "approved").length;
   const published = articles.filter((a) => a.status === "published" || a.status === "approved").length;
-  const publishedToday = articles.filter((a) => (a.status === "published" || a.status === "approved") && String(a.published_at || a.created_at || "").slice(0, 10) === todayKey).length;
+  const publishedToday = dashboard?.stats?.publishedToday ?? articles.filter((a) => (a.status === "published" || a.status === "approved") && String(a.published_at || a.created_at || "").slice(0, 10) === todayKey).length;
   const needsCorrection = articles.filter((a) => a.status === "returned").length;
 
   const myArticles = articles.filter((a) => a.authorId === userId || a.author_name === (overview as any)?.currentUserName);
@@ -4872,35 +4872,32 @@ export function NewsroomWorkspace({ dashboard, overview, token, onOpenSection, o
   const overdueScheduled = articles.filter((a) => a.status === "scheduled" && a.published_at && new Date(a.published_at) < now).length;
   const unattributedArticles = articles.filter((a) => !a.author_id && (!a.author_name || a.author_name === "" || a.author_name === "NationPath Editorial")).length;
 
-  const totalViews = articles.reduce((s, a) => s + (a.views || 0), 0);
+  const totalViews = dashboard?.stats?.totalViews ?? articles.reduce((s, a) => s + (a.views || 0), 0);
   const breakingCount = articles.filter((a) => a.breaking && (a.status === "published" || a.status === "approved")).length;
 
   /* ----- Phase 2: Additional KPI metrics from existing D1 data ----- */
   const weekAgoKey = istKey(new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000));
   const monthAgoKey = istKey(new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000));
 
-  const publishedThisWeek = articles.filter((a) => {
+  const publishedThisWeek = dashboard?.stats?.publishedThisWeek ?? articles.filter((a) => {
     const p = a.published_at || a.created_at || "";
     return (a.status === "published" || a.status === "approved") && p >= weekAgoKey;
   }).length;
-  const publishedThisMonth = articles.filter((a) => {
+  const publishedThisMonth = dashboard?.stats?.publishedThisMonth ?? articles.filter((a) => {
     const p = a.published_at || a.created_at || "";
     return (a.status === "published" || a.status === "approved") && p >= monthAgoKey;
   }).length;
-  const scheduledArticles = articles.filter((a) => {
+  const scheduledArticles = dashboard?.stats?.scheduledArticles ?? articles.filter((a) => {
     const p = a.published_at || "";
     return p && p > todayKey;
   }).length;
-  const activeContributors = new Set(
+  const activeContributors = dashboard?.stats?.activeContributors ?? new Set(
     articles
       .filter((a) => a.status === "published" || a.status === "approved")
       .map((a) => a.authorId || a.author_name)
       .filter(Boolean),
   ).size;
-  const viewsInSelectedPeriod = articles.reduce((s, a) => {
-    const p = a.published_at || a.created_at || "";
-    return p >= monthAgoKey ? s + (a.views || 0) : s;
-  }, 0);
+  const viewsInSelectedPeriod = dashboard?.stats?.views30d ?? null;
 
   /* ----- Phase 2: Chart data from existing D1 data ----- */
   const dailyPublished7d: Array<{ date: string; views: number | null }> = [];
@@ -5300,8 +5297,15 @@ export function NewsroomWorkspace({ dashboard, overview, token, onOpenSection, o
           {card("Published This Week", publishedThisWeek, `Last 7 days (${weekAgoKey} → ${todayKey})`, "text-[var(--cms2-primary)]")}
           {card("Scheduled Articles", scheduledArticles, "Future publish date (IST)", "text-[var(--cms2-text-muted)]")}
           {card("Active Contributors", activeContributors, "Unique authors with published articles", "text-[var(--cms2-success)]")}
-          {card("Lifetime News Views", (overview?.separateAnalytics?.news?.totalViews ?? totalViews).toLocaleString("en-IN"), "All non-deleted articles (lifetime)", "text-[var(--cms2-heading)]")}
-          {card("Views (30 days)", viewsInSelectedPeriod.toLocaleString("en-IN"), `Last 30 days (${monthAgoKey} → ${todayKey})`, "text-[var(--cms2-heading)]")}
+          {card("Lifetime News Views", (dashboard?.stats?.totalViews ?? totalViews).toLocaleString("en-IN"), "All non-deleted articles (lifetime)", "text-[var(--cms2-heading)]")}
+          {card(
+            "Views (30 days)",
+            viewsInSelectedPeriod === null ? "—" : viewsInSelectedPeriod.toLocaleString("en-IN"),
+            viewsInSelectedPeriod === null
+              ? "No rollups recorded in the last 30 days (unknown, not zero)"
+              : `Last 30 days (${monthAgoKey} → ${todayKey})`,
+            "text-[var(--cms2-heading)]"
+          )}
         </div>
       </section>
 

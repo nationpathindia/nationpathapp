@@ -29,7 +29,7 @@ import { evaluatePasswordResetPolicy, normalizePasswordResetSupport, passwordRes
 import { slugify } from "../articleIntegrity";
 import { validateAnalyticsEvent, hashVisitorIdentifiers, identityFromHeaders, deviceClassFromUA, referrerHostFromHeader, shouldCaptureEvent } from "../analyticsEvents";
 import { ANALYTICS_MODULES } from "../analyticsEvents";
-import { calculateReadingTime } from "../../shared/utils/readingTime";
+import { generateStorySlidesFromArticleNative } from "../geminiService";
 import {
   serializeAuthor,
   serializeUser,
@@ -882,7 +882,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
   }
   if (kind === "stories") {
     const repo = new NewsStoriesRepository(db as any);
-    return json({ stories: await repo.list() });
+    return json({ stories: await repo.listPublished() });
   }
   if (kind === "posters") {
     const rows = (await db.prepare("SELECT id, title, template_type, aspect_ratio, payload, created_at FROM generated_posters ORDER BY created_at DESC LIMIT 200").all()).results ?? [];
@@ -1034,6 +1034,9 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       const istEnd = new Date(istStart.getTime() + 86400000);
       const istStartIso = istStart.toISOString();
       const istEndIso = istEnd.toISOString();
+      const weekStartIstIso = new Date(istStart.getTime() - 7 * 86400000).toISOString();
+      const monthStartIstIso = new Date(istStart.getTime() - 30 * 86400000).toISOString();
+      const nowIso = new Date(nowMs).toISOString();
 
       // Counts â€” one articles scan plus scalar subqueries for the small side tables.
       const counts = await one(
@@ -1041,10 +1044,14 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
           "COUNT(*) AS totalArticles, " +
           "SUM(CASE WHEN status IN ('approved','published') THEN 1 ELSE 0 END) AS approvedArticles, " +
           "SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pendingArticles, " +
+          "SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) AS draftArticles, " +
           "SUM(CASE WHEN status IN ('approved','published') AND (COALESCE(breaking,0) = 1 OR COALESCE(flash,0) = 1) THEN 1 ELSE 0 END) AS breakingCount, " +
           "COALESCE(SUM(views),0) AS totalViews, " +
-          "SUM(CASE WHEN status IN ('approved','published') AND published_at IS NOT NULL AND REPLACE(published_at, '\"', '') >= ? AND REPLACE(published_at, '\"', '') < ? THEN 1 ELSE 0 END) AS publishedToday, " +
+          "SUM(CASE WHEN status IN ('approved','published') AND published_at IS NOT NULL AND REPLACE(published_at, '\"', '') >= ? AND REPLACE(published_at, '\"', '') < ? AND (scheduled_at IS NULL OR REPLACE(scheduled_at, '\"', '') <= ?) THEN 1 ELSE 0 END) AS publishedToday, " +
+          "SUM(CASE WHEN status IN ('approved','published') AND published_at IS NOT NULL AND REPLACE(published_at, '\"', '') >= ? AND REPLACE(published_at, '\"', '') < ? AND (scheduled_at IS NULL OR REPLACE(scheduled_at, '\"', '') <= ?) THEN 1 ELSE 0 END) AS publishedThisWeek, " +
+          "SUM(CASE WHEN status IN ('approved','published') AND published_at IS NOT NULL AND REPLACE(published_at, '\"', '') >= ? AND REPLACE(published_at, '\"', '') < ? AND (scheduled_at IS NULL OR REPLACE(scheduled_at, '\"', '') <= ?) THEN 1 ELSE 0 END) AS publishedThisMonth, " +
           "SUM(CASE WHEN status = 'scheduled' THEN 1 ELSE 0 END) AS scheduledArticles, " +
+          "(SELECT COUNT(DISTINCT COALESCE(NULLIF(author_id, ''), 'name:' || author_name)) FROM articles WHERE is_deleted = 0 AND status IN ('approved','published') AND COALESCE(author_name, '') != '') AS activeContributors, " +
           "(SELECT COUNT(*) FROM users WHERE COALESCE(is_active,1) = 1) AS totalUsers, " +
           "(SELECT COUNT(DISTINCT user_id) FROM subscriptions WHERE status = 'active') AS proSubscribers, " +
           "(SELECT COALESCE(SUM(amount_inr),0) FROM subscriptions WHERE status = 'active') AS totalRevenueInr, " +
@@ -1058,15 +1065,19 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
           "(SELECT COALESCE(SUM(clicks),0) FROM ads) AS adClicks, " +
           "(SELECT COUNT(*) FROM astro_generation_logs) AS totalChartsGenerated " +
         "FROM articles WHERE is_deleted = 0",
-        [istStartIso, istEndIso]
+        [istStartIso, istEndIso, nowIso, weekStartIstIso, istEndIso, nowIso, monthStartIstIso, istEndIso, nowIso]
       );
       const totalArticles = counts.totalArticles ?? 0;
       const approvedArticles = counts.approvedArticles ?? 0;
       const pendingArticles = counts.pendingArticles ?? 0;
+      const draftArticles = counts.draftArticles ?? 0;
       const breakingCount = counts.breakingCount ?? 0;
       const totalViews = counts.totalViews ?? 0;
       const publishedToday = counts.publishedToday ?? 0;
+      const publishedThisWeek = counts.publishedThisWeek ?? 0;
+      const publishedThisMonth = counts.publishedThisMonth ?? 0;
       const scheduledArticles = counts.scheduledArticles ?? 0;
+      const activeContributors = counts.activeContributors ?? 0;
       const totalUsers = counts.totalUsers ?? 0;
       const proSubscribers = counts.proSubscribers ?? 0;
       const totalRevenueInr = counts.totalRevenueInr ?? 0;
@@ -1175,9 +1186,43 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
         "GROUP BY stat_day ORDER BY stat_day"
       );
       const rollupByDate = new Map<string, number>((rollupRows as any[]).map((r: any) => [String(r.stat_day), r.v ?? 0]));
-      const rollupLifetime = [...rollupByDate.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([label, views]) => ({ label, views }));
-      const rollup90 = lastNDays(90).map((d) => ({ label: d.label, views: rollupByDate.get(d.label) ?? 0 }));
-      const dailyViews = lastNDays(30).map((d) => ({ label: d.label, views: rollupByDate.get(d.label) ?? 0 }));
+      const rollupWindow = (n: number): Array<{ label: string; views: number; recorded: boolean }> => {
+        const out: Array<{ label: string; views: number; recorded: boolean }> = [];
+        const nowIstMs = Date.now() + IST;
+        for (let i = n - 1; i >= 0; i--) {
+          const key = new Date(nowIstMs - i * 86400000).toISOString().slice(0, 10);
+          const recorded = rollupByDate.has(key);
+          out.push({ label: key, views: recorded ? rollupByDate.get(key) ?? 0 : 0, recorded });
+        }
+        return out;
+      };
+      const lifetimeBucket = new Map<string, number>();
+      for (const [day, views] of rollupByDate) {
+        const month = day.slice(0, 7);
+        lifetimeBucket.set(month, (lifetimeBucket.get(month) ?? 0) + views);
+      }
+      const rollupLifetime = [...lifetimeBucket.entries()]
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([month, views]) => ({ label: `${month}-01`, views, recorded: true }));
+      const rollup90 = rollupWindow(90);
+      const dailyViews = rollupWindow(30);
+      const todayIst = new Date(nowMs + IST).toISOString().slice(0, 10);
+      const windowStartIst = new Date(nowMs + IST - 29 * 86400000).toISOString().slice(0, 10);
+      const views30dEntries = [...rollupByDate.entries()].filter(([d]) => d >= windowStartIst && d <= todayIst);
+      const views30dRecordedDays = views30dEntries.length;
+      const views30d = views30dRecordedDays > 0 ? views30dEntries.reduce((s, [, v]) => s + (v ?? 0), 0) : null;
+      const viewsToday = rollupByDate.has(todayIst) ? (rollupByDate.get(todayIst) ?? 0) : null;
+      const latestRollup = rollupRows.length ? String((rollupRows as any[]).slice(-1)[0].stat_day) : null;
+      const coverage = {
+        rollupMinDate: rollupRows.length ? String((rollupRows as any[])[0].stat_day) : null,
+        rollupMaxDate: latestRollup,
+        dailyTotalRows: rollupRows.length,
+        capturedThroughToday: latestRollup ? latestRollup >= todayIst : false,
+        note:
+          latestRollup && latestRollup < todayIst
+            ? `Rollup capture ends ${latestRollup}; dates after that are UNKNOWN, not zero.`
+            : null,
+      };
 
       // Activity feed from audit logs â€” clean surrounding quotes from
       // created_at so ORDER BY sorts correctly and timestamps parse reliably.
@@ -1224,6 +1269,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
           totalArticles,
           approvedArticles,
           pendingArticles,
+          draftArticles,
           breakingCount,
           totalViews,
           totalUsers,
@@ -1238,7 +1284,15 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
           openGrievances,
           pollsCount,
           publishedToday,
+          publishedThisWeek,
+          publishedThisMonth,
           scheduledArticles,
+          activeContributors,
+          viewsToday,
+          views30d,
+          views30dRecordedDays,
+          views30dExpectedDays: 30,
+          coverage,
           generatedAt: new Date().toISOString(),
         },
         // Top-level convenience fields read by CommandOverview
@@ -1252,13 +1306,14 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
         charts: {
           dailyViews,
           dailyViews90: rollup90,
-          lifetimeViews: rollupLifetime.length ? rollupLifetime : lifetimeViews,
+          lifetimeViews: rollupLifetime,
           publishingTrend,
           publishingTrend7: publishingTrend,
           publishingDaily: lastNDays(30).map((d) => ({ label: d.label, count: byDate.get(d.label) ?? 0 })),
           publishingLifetime: lifetimeViews,
           categoryPerformance,
         },
+        coverage,
         poll,
         astro,
         system,
@@ -1294,7 +1349,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
         all("SELECT id,name,email,type,article_url,message,status,created_at FROM grievances ORDER BY created_at DESC LIMIT 200"),
         all("SELECT id,legacy_mongo_id,title,placement,type,image_url,link,adsense_code,priority,status,views,clicks,created_at,source_payload FROM ads ORDER BY priority DESC LIMIT 200"),
         all("SELECT id,company_name,contact_email,budget_inr,active_slots,status,created_at,updated_at FROM advertisers ORDER BY created_at DESC LIMIT 200"),
-        all("SELECT id,slug,title,story_mode,status,views,shares,published_at FROM news_stories ORDER BY published_at DESC LIMIT 200"),
+        new NewsStoriesRepository(db as any).listAllWithSlides(),
         all("SELECT id,title,slug,segment,status,is_featured,show_on_homepage,show_in_live_center,enable_automation,update_count,created_at,updated_at FROM live_events ORDER BY created_at DESC LIMIT 200"),
         all("SELECT id,name,rss_url AS url,category,region,priority_weight,is_active,created_at FROM news_sources ORDER BY priority_weight DESC"),
         all("SELECT id,legacy_mongo_id,source_id,title,description,source_url AS feed_url,image_url,priority_score,trending_score,status,generated_article_id,published_at,fetched_at FROM ingested_feeds ORDER BY published_at DESC LIMIT 200"),
@@ -1634,16 +1689,79 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
         .map(([date, views]) => ({ date, views }))
         .sort((a, b) => a.date.localeCompare(b.date));
 
-      // ---- Category performance ----
-      const catRes = await db.prepare(
-        "SELECT c.id, c.name, c.slug, COALESCE(SUM(a.views),0) AS views " +
-        "FROM categories c LEFT JOIN articles a ON a.category_id = c.id " +
-        "WHERE COALESCE(a.is_deleted,0) != 1 " +
-        "GROUP BY c.id, c.name, c.slug ORDER BY views DESC"
-      ).all<{ id: string; name: string; slug: string; views: number }>();
-      const catRows = catRes.results ?? [];
-      const categoryViews = catRows.reduce((s, r) => s + (r.views || 0), 0);
-      const categories = catRows.map(r => ({ entityId: r.id, name: r.name, views: r.views || 0 }));
+      // ---- Tracked article/category rollups (IST dates) ----
+      // Article/category views come from their own rollup scopes, never from the
+      // lifetime articles.views counter, so a 24h/30d window cannot leak lifetime totals.
+      const articleDailyRows: { stat_day: string; views: number }[] = [];
+      const categoryDailyRows: { entity_id: string; entity_label: string | null; views: number }[] = [];
+      try {
+        if (isLifetime) {
+          const ar = await db.prepare(
+            "SELECT date(replace(stat_date,'\"','') , '+5.5 hours') AS stat_day, SUM(views) AS views " +
+            "FROM analytics_daily_rollups WHERE scope = 'article_daily' GROUP BY stat_day ORDER BY stat_day DESC"
+          ).all<{ stat_day: string; views: number }>();
+          articleDailyRows.push(...(ar.results ?? []));
+          const cr = await db.prepare(
+            "SELECT entity_id, entity_label, SUM(views) AS views " +
+            "FROM analytics_daily_rollups WHERE scope = 'category_daily' " +
+            "GROUP BY entity_id, entity_label ORDER BY views DESC"
+          ).all<{ entity_id: string; entity_label: string | null; views: number }>();
+          categoryDailyRows.push(...(cr.results ?? []));
+        } else {
+          const ar = await db.prepare(
+            "SELECT date(replace(stat_date,'\"','') , '+5.5 hours') AS stat_day, SUM(views) AS views " +
+            "FROM analytics_daily_rollups WHERE scope = 'article_daily' " +
+            "AND date(replace(stat_date,'\"','') , '+5.5 hours') >= ? GROUP BY stat_day ORDER BY stat_day DESC"
+          ).bind(rollupSince).all<{ stat_day: string; views: number }>();
+          articleDailyRows.push(...(ar.results ?? []));
+          const cr = await db.prepare(
+            "SELECT entity_id, entity_label, SUM(views) AS views " +
+            "FROM analytics_daily_rollups WHERE scope = 'category_daily' " +
+            "AND date(replace(stat_date,'\"','') , '+5.5 hours') >= ? " +
+            "GROUP BY entity_id, entity_label ORDER BY views DESC"
+          ).bind(rollupSince).all<{ entity_id: string; entity_label: string | null; views: number }>();
+          categoryDailyRows.push(...(cr.results ?? []));
+        }
+      } catch {
+        articleDailyRows.length = 0;
+        categoryDailyRows.length = 0;
+      }
+      const articleTrackedViews = articleDailyRows.reduce((s, r) => s + (r.views || 0), 0);
+      const categories = categoryDailyRows.map((r) => ({
+        entityId: r.entity_id,
+        name: r.entity_label || r.entity_id,
+        views: r.views || 0,
+      }));
+      const categoryViews = categories.reduce((s, r) => s + r.views, 0);
+
+      // ---- Rollup coverage and unknown windows ----
+      const scopeRes = await db.prepare(
+        "SELECT scope, MIN(date(replace(stat_date,'\"','') , '+5.5 hours')) AS start_date, " +
+        "MAX(date(replace(stat_date,'\"','') , '+5.5 hours')) AS end_date, COUNT(*) AS row_count " +
+        "FROM analytics_daily_rollups GROUP BY scope"
+      ).all<{ scope: string; start_date: string; end_date: string; row_count: number }>();
+      const scopes = Object.fromEntries(
+        (scopeRes.results ?? []).map((r: { scope: string; start_date: string; end_date: string; row_count: number }) => [r.scope, { from: r.start_date, to: r.end_date, rows: r.row_count }])
+      );
+      const todayIst = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
+      const gapDates: string[] = [];
+      if (!isLifetime) {
+        const startMs = new Date(`${rollupSince}T00:00:00Z`).getTime();
+        const endMs = new Date(`${todayIst}T00:00:00Z`).getTime();
+        for (let ms = startMs; ms <= endMs; ms += 86400000) {
+          const key = new Date(ms).toISOString().slice(0, 10);
+          if (!dailySeriesMap.has(key)) gapDates.push(key);
+        }
+      }
+      const gapTruncated = gapDates.length > 200;
+      const windowGapDates = gapTruncated ? gapDates.slice(0, 200) : gapDates;
+      const latestRollup = dailySeries.length ? dailySeries[dailySeries.length - 1].date : null;
+      const coverageNote =
+        isLifetime
+          ? "Lifetime totals from articles table; daily rollups may have gaps."
+          : latestRollup && latestRollup < todayIst
+            ? `Rollup capture ends ${latestRollup}; dates after that are UNKNOWN, not zero.`
+            : null;
 
       // ---- Publishing trends (by published_at date) ----
       let pubRows: { pubDate: string; cnt: number }[] = [];
@@ -1740,16 +1858,16 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
         tracked: {
           dailyTotalViews: trackedDailyTotal,
           categoryViews,
-          articleViews: totalViews,
+          articleViews: articleTrackedViews,
           categories,
           dailySeries,
           publishingSeries,
         },
         coverage: {
-          scopes: {},
-          windowGapDates: [],
-          gapTruncated: false,
-          note: isLifetime ? "Lifetime totals from articles table; daily rollups may have gaps." : null,
+          scopes,
+          windowGapDates,
+          gapTruncated,
+          note: coverageNote,
         },
         reporters,
         unattributed,
@@ -2266,18 +2384,65 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       const repo = new NewsStoriesRepository(db as any);
       if (req.method === "POST" && parts[3] === "from-article") {
         const body = await req.json().catch(() => null);
-        return json({ story: null, fromArticle: body?.article_id ?? null, status: "ok", note: "story creation from article not yet implemented" });
+        if (!body?.articleId) return bad("article id required");
+        const articleRow = await db.prepare("SELECT * FROM articles WHERE id=?").bind(body.articleId).first<any>();
+        if (!articleRow) return notFound("article not found");
+        const category = articleRow.category_id
+          ? await db.prepare("SELECT name,slug FROM categories WHERE id=?").bind(articleRow.category_id).first<any>()
+          : null;
+        const article = {
+          id: articleRow.id,
+          title: articleRow.title,
+          slug: articleRow.slug,
+          excerpt: articleRow.excerpt,
+          shortBrief: articleRow.short_brief,
+          whyItMatters: articleRow.why_it_matters,
+          primaryImage: articleRow.primary_image,
+          category: category ? { name: category.name, slug: category.slug } : { name: "India", slug: "india" },
+          status: articleRow.status,
+        };
+        const storyMode = body.storyMode === "ephemeral_24h" ? "ephemeral_24h" : "evergreen";
+        const generatedSlides = generateStorySlidesFromArticleNative(article as any);
+        const story = {
+          id: `story-${crypto.randomUUID().slice(0, 8)}`,
+          title: String(article.title).slice(0, 72),
+          slug: `${article.slug}-story-${crypto.randomUUID().slice(0, 4)}`,
+          categorySlug: category?.slug || "india",
+          linkedArticleSlug: article.slug,
+          storyMode,
+          coverImage: article.primaryImage,
+          status: "draft",
+          views: 0,
+          shares: 0,
+          expiresAt: storyMode === "ephemeral_24h" ? new Date(Date.now() + 24 * 3600 * 1000).toISOString() : undefined,
+          publishedAt: new Date().toISOString(),
+          slides: generatedSlides.map((s) => ({ ...s, id: `sl-${crypto.randomUUID().slice(0, 6)}` })),
+        };
+        await repo.upsert(story);
+        return json({ story: await repo.getWithSlides(story.id) }, 201);
       }
       if (req.method === "POST" && parts[3] === "publish") {
         if (!parts[4]) return bad("story id required");
-        const r = await db.prepare("UPDATE news_stories SET status='published', updated_at=? WHERE id=?").bind(toSqliteTimestamp(new Date()), parts[4]).run();
+        const r = await db.prepare("UPDATE news_stories SET status='published', published_at=CASE WHEN published_at IS NULL OR published_at='' THEN ? ELSE published_at END WHERE id=?").bind(toSqliteTimestamp(new Date()), parts[4]).run();
         return json({ published: parts[4], changes: r.meta?.changes ?? 0, status: "ok" });
+      }
+      if (req.method === "POST" && parts[4] === "publish" && parts[3]) {
+        const r = await db.prepare("UPDATE news_stories SET status='published', published_at=CASE WHEN published_at IS NULL OR published_at='' THEN ? ELSE published_at END WHERE id=?").bind(toSqliteTimestamp(new Date()), parts[3]).run();
+        return json({ published: parts[3], changes: r.meta?.changes ?? 0, status: "ok" });
+      }
+      if (req.method === "PUT" && parts[3]) {
+        const payload = await req.json().catch(() => null);
+        const story = payload?.story ?? payload;
+        if (!story || !story.id) return bad("story id required");
+        const id = parts[3] ?? story.id;
+        await repo.upsert({ ...story, id });
+        return json({ story: await repo.getWithSlides(id) });
       }
       if (req.method === "DELETE" && parts[3]) {
         const r = await repo.remove(parts[3]);
         return json({ deleted: parts[3], changes: r, status: "ok" });
       }
-      return json({ stories: await repo.list() ?? [] });
+      return json({ stories: await repo.listAllWithSlides() ?? [] });
     }
     // /api/admin/sources - news sources
     if (sub === "sources") {
@@ -2558,7 +2723,7 @@ export async function handleReadsApi(db: D1Database, req: Request, url: URL, pat
       return o;
     });
     const polls = await pollRepo.list?.() ?? [];
-    const stories = await storyRepo.list?.() ?? [];
+    const stories = await storyRepo.listPublished();
     const liveEvents = await liveRepo.list?.() ?? [];
     const magazines = await magazineRepo.list?.() ?? [];
 
