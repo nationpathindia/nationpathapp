@@ -1,5 +1,6 @@
 // NationPath India — Google Analytics 4 (GA4) centralized module
-// Measurement ID: G-81LZDLBCFX (configured via VITE_GA_MEASUREMENT_ID env var)
+// Measurement ID: G-81LZDLBCFX (VITE_GA_MEASUREMENT_ID env override;
+// production build fallback when the build environment does not provide it)
 //
 // This module provides a single, duplicate-safe GA4 installation:
 //   - initGA4()   : one-time gtag script load + initial page view
@@ -10,7 +11,13 @@
 // against duplicates. Tracking is a no-op when the GA ID is missing or
 // malformed, so the app never breaks without analytics configured.
 
-const GA_ID = (import.meta.env?.VITE_GA_MEASUREMENT_ID || "").trim();
+const DEFAULT_GA_MEASUREMENT_ID = "G-81LZDLBCFX";
+
+const env = import.meta.env;
+const envGaId = env?.VITE_GA_MEASUREMENT_ID;
+const GA_ID = (typeof envGaId === "string" && envGaId.trim()
+  ? envGaId.trim()
+  : (env?.PROD ? DEFAULT_GA_MEASUREMENT_ID : "")).trim();
 let initialized = false;
 
 function isValidGaId(id: string): boolean {
