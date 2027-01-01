@@ -390,20 +390,21 @@ export async function handleEditorialApi(
     }
 
     const whereSql = where.join(" AND ");
+    if (isReporter) params.unshift(params.pop()!);
 
     const countSql = `SELECT COUNT(*) AS c FROM articles a LEFT JOIN categories c ON a.category_id = c.id LEFT JOIN authors au ON a.author_id = au.id ${assignmentJoin} WHERE ${whereSql}`;
     const countRow = await db.prepare(countSql).bind(...params).first<{ c: number }>();
     const totalCount = countRow?.c ?? 0;
 
     // Per-status counts for the current filters (full set, not the current page).
-    const statusCountSql = `SELECT a.status AS status, COUNT(DISTINCT a.id) AS c FROM articles a ${assignmentJoin} WHERE ${whereSql} GROUP BY a.status`;
+    const statusCountSql = `SELECT a.status AS status, COUNT(DISTINCT a.id) AS c FROM articles a LEFT JOIN categories c ON a.category_id = c.id ${assignmentJoin} WHERE ${whereSql} GROUP BY a.status`;
     const statusRows = (await db.prepare(statusCountSql).bind(...params).all<any>())?.results ?? [];
     const statusCounts: Record<string, number> = {};
     for (const r of statusRows) statusCounts[r.status] = r.c;
 
     const resultsSql = `
       SELECT a.id, a.title, a.slug, a.status, a.views, a.published_at, a.created_at, a.updated_at, a.author_id, a.author_name,
-             c.name AS categoryName, c.slug AS categorySlug,
+             c.id AS categoryId, c.name AS categoryName, c.slug AS categorySlug,
              au.name AS authorName,
              ea.reporter_id AS assignedReporterId, ea.reporter_name AS assignedReporterName,
              ea.editor_id AS reviewingEditorId, ea.editor_name AS reviewingEditorName,
@@ -429,7 +430,7 @@ export async function handleEditorialApi(
         publishedAt: r.published_at,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
-        category: r.categoryName ? { id: r.categorySlug || null, name: r.categoryName, slug: r.categorySlug } : null,
+        category: r.categoryName ? { id: r.categoryId || null, name: r.categoryName, slug: r.categorySlug } : null,
         author: r.authorName || r.author_name || "Unattributed",
         authorId: r.author_id,
         assignedReporter: r.assignedReporterName ? { id: r.assignedReporterId, name: r.assignedReporterName } : null,
